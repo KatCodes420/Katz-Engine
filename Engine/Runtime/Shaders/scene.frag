@@ -31,10 +31,18 @@ layout(set = 2, binding = 0, std140) uniform LightingBlock
 layout(set = 3, binding = 0, std140) uniform ShadowCameraBlock
 {
     mat4 lightViewProjection;
+    vec4 pointLightPositionRange;
+    mat4 pointLightViewProjection[6];
 } shadowData;
 
 layout(set = 4, binding = 0) uniform texture2D shadowDepthTexture;
-layout(set = 4, binding = 1) uniform sampler shadowDepthSampler;
+layout(set = 4, binding = 1) uniform texture2D pointShadowPositiveXDepth;
+layout(set = 4, binding = 2) uniform texture2D pointShadowNegativeXDepth;
+layout(set = 4, binding = 3) uniform texture2D pointShadowPositiveYDepth;
+layout(set = 4, binding = 4) uniform texture2D pointShadowNegativeYDepth;
+layout(set = 4, binding = 5) uniform texture2D pointShadowPositiveZDepth;
+layout(set = 4, binding = 6) uniform texture2D pointShadowNegativeZDepth;
+layout(set = 4, binding = 7) uniform sampler shadowDepthSampler;
 
 layout(location = 0) out vec4 outColor;
 
@@ -88,6 +96,136 @@ float CalculateDirectionalShadowVisibility(vec3 normal)
                 sampler2D(shadowDepthTexture, shadowDepthSampler),
                 sampleUv
             ).r;
+
+            visibility +=
+                projected.z - bias <= closestDepth ? 1.0 : 0.0;
+        }
+    }
+
+    return visibility / 9.0;
+}
+
+float SamplePointShadowDepth(int face, vec2 uv)
+{
+    if (face == 0)
+    {
+        return texture(
+            sampler2D(pointShadowPositiveXDepth, shadowDepthSampler),
+            uv
+        ).r;
+    }
+
+    if (face == 1)
+    {
+        return texture(
+            sampler2D(pointShadowNegativeXDepth, shadowDepthSampler),
+            uv
+        ).r;
+    }
+
+    if (face == 2)
+    {
+        return texture(
+            sampler2D(pointShadowPositiveYDepth, shadowDepthSampler),
+            uv
+        ).r;
+    }
+
+    if (face == 3)
+    {
+        return texture(
+            sampler2D(pointShadowNegativeYDepth, shadowDepthSampler),
+            uv
+        ).r;
+    }
+
+    if (face == 4)
+    {
+        return texture(
+            sampler2D(pointShadowPositiveZDepth, shadowDepthSampler),
+            uv
+        ).r;
+    }
+
+    return texture(
+        sampler2D(pointShadowNegativeZDepth, shadowDepthSampler),
+        uv
+    ).r;
+}
+
+float CalculatePointShadowVisibility(vec3 normal)
+{
+    vec3 lightToFragment =
+        inWorldPosition - shadowData.pointLightPositionRange.xyz;
+
+    float fragmentDistance = length(lightToFragment);
+    float lightRange = shadowData.pointLightPositionRange.w;
+
+    if (fragmentDistance <= 0.0001 ||
+        fragmentDistance >= lightRange)
+    {
+        return 1.0;
+    }
+
+    vec3 absoluteDirection = abs(lightToFragment);
+    int face = 0;
+
+    if (absoluteDirection.x >= absoluteDirection.y &&
+        absoluteDirection.x >= absoluteDirection.z)
+    {
+        face = lightToFragment.x >= 0.0 ? 0 : 1;
+    }
+    else if (absoluteDirection.y >= absoluteDirection.z)
+    {
+        face = lightToFragment.y >= 0.0 ? 2 : 3;
+    }
+    else
+    {
+        face = lightToFragment.z >= 0.0 ? 4 : 5;
+    }
+
+    vec4 lightClip =
+        shadowData.pointLightViewProjection[face] *
+        vec4(inWorldPosition, 1.0);
+
+    if (lightClip.w <= 0.0001)
+    {
+        return 1.0;
+    }
+
+    vec3 projected = lightClip.xyz / lightClip.w;
+    vec2 shadowUv = projected.xy * 0.5 + 0.5;
+
+    if (projected.z <= 0.0 ||
+        projected.z >= 1.0 ||
+        any(lessThan(shadowUv, vec2(0.0))) ||
+        any(greaterThan(shadowUv, vec2(1.0))))
+    {
+        return 1.0;
+    }
+
+    vec3 directionToLight = normalize(-lightToFragment);
+    float normalLightDot = max(dot(normal, directionToLight), 0.0);
+
+    float bias = max(
+        0.002 * (1.0 - normalLightDot),
+        0.0005
+    );
+
+    vec2 texelSize = vec2(1.0 / 512.0);
+    float visibility = 0.0;
+
+    for (int y = -1; y <= 1; ++y)
+    {
+        for (int x = -1; x <= 1; ++x)
+        {
+            vec2 sampleUv = shadowUv +
+                vec2(float(x), float(y)) * texelSize;
+
+            float closestDepth = SamplePointShadowDepth(
+                face,
+                sampleUv
+            );
 
             visibility +=
                 projected.z - bias <= closestDepth ? 1.0 : 0.0;
@@ -165,6 +303,10 @@ void main()
             distanceToLight
         );
 
+        float shadowVisibility = index == 0
+            ? CalculatePointShadowVisibility(normal)
+            : 1.0;
+
         pointLighting +=
             light.colorIntensity.rgb *
             (
@@ -172,7 +314,8 @@ void main()
                 diffuseStrength *
                 diffuse *
                 attenuation *
-                rangeFade
+                rangeFade *
+                shadowVisibility
             );
     }
 

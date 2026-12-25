@@ -29,6 +29,7 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <optional>
 #include <span>
 #include <string>
 #include <vector>
@@ -49,6 +50,15 @@ namespace
         float ny;
         float nz;
     };
+
+    struct alignas(16) PointShadowUniformData final
+    {
+        std::array<float, 16U> directionalLightViewProjection{};
+        std::array<float, 4U> pointLightPositionRange{};
+        std::array<std::array<float, 16U>, 6U> pointLightViewProjection{};
+    };
+
+    static_assert(sizeof(PointShadowUniformData) == 464U);
 
     bool LoadSpirv(
         const std::filesystem::path& path,
@@ -773,6 +783,44 @@ int main()
         );
     }
 
+    // Each point-shadow face has its own camera buffer and descriptor set.
+    constexpr std::size_t pointShadowFaceCount = 6U;
+
+    std::array<Render::BufferHandle, pointShadowFaceCount>
+        pointShadowCameraBuffers{};
+
+    for (std::size_t face = 0U; face < pointShadowFaceCount; ++face)
+    {
+        const Render::BufferCreateResult faceCameraBuffer =
+            renderDevice.CreateBuffer(shadowCameraBufferDesc);
+
+        if (!faceCameraBuffer.Succeeded())
+        {
+            return setupFailure(
+                "Point-shadow camera buffer creation failed for face " +
+                std::to_string(face) + ": " + faceCameraBuffer.error
+            );
+        }
+
+        pointShadowCameraBuffers[face] = faceCameraBuffer.handle;
+    }
+
+    Render::BufferDesc pointShadowDataBufferDesc{};
+    pointShadowDataBufferDesc.sizeBytes = sizeof(PointShadowUniformData);
+    pointShadowDataBufferDesc.usage = Render::BufferUsage::Uniform;
+    pointShadowDataBufferDesc.dynamic = true;
+
+    const Render::BufferCreateResult pointShadowDataBuffer =
+        renderDevice.CreateBuffer(pointShadowDataBufferDesc);
+
+    if (!pointShadowDataBuffer.Succeeded())
+    {
+        return setupFailure(
+            "Point-shadow data buffer creation failed: " +
+            pointShadowDataBuffer.error
+        );
+    }
+
     // Per-object model uniform buffer.
     Render::BufferDesc objectBufferDesc{};
     objectBufferDesc.sizeBytes = sizeof(Render::ObjectUniformData);
@@ -882,6 +930,73 @@ int main()
         return setupFailure(
             "Shadow sampler creation failed: " + shadowSampler.error
         );
+    }
+
+    // Six independent 2D depth maps provide omnidirectional point shadows.
+    constexpr std::uint32_t pointShadowMapExtent = 512U;
+
+    std::array<Render::TextureHandle, pointShadowFaceCount>
+        pointShadowDepthTextures{};
+
+    std::array<Render::TextureHandle, pointShadowFaceCount>
+        pointShadowColorTextures{};
+
+    std::array<Render::RenderTargetHandle, pointShadowFaceCount>
+        pointShadowRenderTargets{};
+
+    Render::TextureDesc pointShadowDepthDesc{};
+    pointShadowDepthDesc.width = pointShadowMapExtent;
+    pointShadowDepthDesc.height = pointShadowMapExtent;
+    pointShadowDepthDesc.format = Render::TextureFormat::Depth32_Float;
+
+    Render::TextureDesc pointShadowColorDesc{};
+    pointShadowColorDesc.width = pointShadowMapExtent;
+    pointShadowColorDesc.height = pointShadowMapExtent;
+    pointShadowColorDesc.format = Render::TextureFormat::RGBA8_UNorm;
+
+    for (std::size_t face = 0U; face < pointShadowFaceCount; ++face)
+    {
+        const Render::TextureCreateResult faceDepth =
+            renderDevice.CreateTexture(pointShadowDepthDesc);
+
+        if (!faceDepth.Succeeded())
+        {
+            return setupFailure(
+                "Point-shadow depth texture creation failed for face " +
+                std::to_string(face) + ": " + faceDepth.error
+            );
+        }
+
+        const Render::TextureCreateResult faceColor =
+            renderDevice.CreateTexture(pointShadowColorDesc);
+
+        if (!faceColor.Succeeded())
+        {
+            return setupFailure(
+                "Point-shadow color texture creation failed for face " +
+                std::to_string(face) + ": " + faceColor.error
+            );
+        }
+
+        Render::RenderTargetDesc faceTargetDesc{};
+        faceTargetDesc.colorAttachment = faceColor.handle;
+        faceTargetDesc.depthAttachment = faceDepth.handle;
+        faceTargetDesc.sampledDepthAttachment = true;
+
+        const Render::RenderTargetCreateResult faceTarget =
+            renderDevice.CreateRenderTarget(faceTargetDesc);
+
+        if (!faceTarget.Succeeded())
+        {
+            return setupFailure(
+                "Point-shadow render target creation failed for face " +
+                std::to_string(face) + ": " + faceTarget.error
+            );
+        }
+
+        pointShadowDepthTextures[face] = faceDepth.handle;
+        pointShadowColorTextures[face] = faceColor.handle;
+        pointShadowRenderTargets[face] = faceTarget.handle;
     }
 
     Render::LightingSettings lightingSettings{};
@@ -1016,20 +1131,29 @@ int main()
     }
 
     Render::DescriptorSetLayoutDesc shadowTextureLayoutDesc{};
-    shadowTextureLayoutDesc.bindings = {
-        {
-            0U,
+    shadowTextureLayoutDesc.bindings.push_back({
+        0U,
+        Render::DescriptorResourceType::SampledTexture,
+        Render::ShaderStageFlags::Fragment,
+        1U
+    });
+
+    for (std::uint32_t binding = 1U; binding <= 6U; ++binding)
+    {
+        shadowTextureLayoutDesc.bindings.push_back({
+            binding,
             Render::DescriptorResourceType::SampledTexture,
             Render::ShaderStageFlags::Fragment,
             1U
-        },
-        {
-            1U,
-            Render::DescriptorResourceType::Sampler,
-            Render::ShaderStageFlags::Fragment,
-            1U
-        }
-    };
+        });
+    }
+
+    shadowTextureLayoutDesc.bindings.push_back({
+        7U,
+        Render::DescriptorResourceType::Sampler,
+        Render::ShaderStageFlags::Fragment,
+        1U
+    });
 
     const Render::DescriptorSetLayoutCreateResult shadowTextureLayout =
         renderDevice.CreateDescriptorSetLayout(shadowTextureLayoutDesc);
@@ -1095,7 +1219,26 @@ int main()
         );
     }
 
-    // Set 3 for the visible fragment shader's light matrix.
+    std::array<Render::DescriptorSetHandle, pointShadowFaceCount>
+        pointShadowCameraSets{};
+
+    for (std::size_t face = 0U; face < pointShadowFaceCount; ++face)
+    {
+        const Render::DescriptorSetCreateResult faceCameraSet =
+            renderDevice.CreateDescriptorSet(uniformLayout.handle);
+
+        if (!faceCameraSet.Succeeded())
+        {
+            return setupFailure(
+                "Point-shadow camera descriptor creation failed for face " +
+                std::to_string(face) + ": " + faceCameraSet.error
+            );
+        }
+
+        pointShadowCameraSets[face] = faceCameraSet.handle;
+    }
+
+    // Set 3 contains directional and point-light shadow matrices.
     const Render::DescriptorSetCreateResult shadowCameraFragmentSet =
         renderDevice.CreateDescriptorSet(shadowFragmentLayout.handle);
 
@@ -1192,15 +1335,34 @@ int main()
         shadowCameraFragmentSet.handle,
         0U,
         0U,
-        shadowCameraBuffer.handle,
+        pointShadowDataBuffer.handle,
         0U,
-        sizeof(float) * 16U,
+        sizeof(PointShadowUniformData),
         error
     ))
     {
         return setupFailure(
-            "Shadow fragment camera descriptor write failed: " + error
+            "Shadow fragment data descriptor write failed: " + error
         );
+    }
+
+    for (std::size_t face = 0U; face < pointShadowFaceCount; ++face)
+    {
+        if (!renderDevice.WriteDescriptorBuffer(
+            pointShadowCameraSets[face],
+            0U,
+            0U,
+            pointShadowCameraBuffers[face],
+            0U,
+            sizeof(Render::CameraUniformData),
+            error
+        ))
+        {
+            return setupFailure(
+                "Point-shadow camera descriptor write failed for face " +
+                std::to_string(face) + ": " + error
+            );
+        }
     }
 
     if (!renderDevice.WriteDescriptorTexture(
@@ -1211,12 +1373,31 @@ int main()
         error
     ))
     {
-        return setupFailure("Shadow texture descriptor write failed: " + error);
+        return setupFailure(
+            "Directional shadow texture descriptor write failed: " + error
+        );
+    }
+
+    for (std::size_t face = 0U; face < pointShadowFaceCount; ++face)
+    {
+        if (!renderDevice.WriteDescriptorTexture(
+            shadowTextureSet.handle,
+            static_cast<std::uint32_t>(face + 1U),
+            0U,
+            pointShadowDepthTextures[face],
+            error
+        ))
+        {
+            return setupFailure(
+                "Point-shadow texture descriptor write failed for face " +
+                std::to_string(face) + ": " + error
+            );
+        }
     }
 
     if (!renderDevice.WriteDescriptorSampler(
         shadowTextureSet.handle,
-        1U,
+        7U,
         0U,
         shadowSampler.handle,
         error
@@ -1236,6 +1417,17 @@ int main()
         return setupFailure(
             "Cube camera or object descriptor set is incomplete."
         );
+    }
+
+    for (std::size_t face = 0U; face < pointShadowFaceCount; ++face)
+    {
+        if (!renderDevice.IsDescriptorSetComplete(pointShadowCameraSets[face]))
+        {
+            return setupFailure(
+                "Point-shadow camera descriptor set is incomplete for face " +
+                std::to_string(face) + "."
+            );
+        }
     }
 
     // Configure the pipeline to match the runtime MVP shaders.
@@ -1422,6 +1614,65 @@ int main()
         );
     }
 
+    // Every point-shadow face has its own camera descriptor set and
+    // matching depth-only materials.
+    std::array<std::optional<Render::Material>, pointShadowFaceCount>
+        pointShadowCubeMaterials{};
+
+    std::array<std::optional<Render::Material>, pointShadowFaceCount>
+        pointShadowEnvironmentMaterials{};
+
+    for (std::size_t face = 0U; face < pointShadowFaceCount; ++face)
+    {
+        Render::MaterialDesc faceCubeMaterialDesc{};
+        faceCubeMaterialDesc.pipeline = shadowPipeline.handle;
+        faceCubeMaterialDesc.descriptorSets = {
+            pointShadowCameraSets[face],
+            objectSet.handle
+        };
+
+        auto faceCubeMaterial = Render::Material::Create(
+            renderDevice,
+            faceCubeMaterialDesc,
+            error
+        );
+
+        if (!faceCubeMaterial.has_value())
+        {
+            return setupFailure(
+                "Point-shadow cube material creation failed for face " +
+                std::to_string(face) + ": " + error
+            );
+        }
+
+        pointShadowCubeMaterials[face].emplace(*faceCubeMaterial);
+
+        Render::MaterialDesc faceEnvironmentMaterialDesc{};
+        faceEnvironmentMaterialDesc.pipeline = shadowPipeline.handle;
+        faceEnvironmentMaterialDesc.descriptorSets = {
+            pointShadowCameraSets[face],
+            environmentObjectSet.handle
+        };
+
+        auto faceEnvironmentMaterial = Render::Material::Create(
+            renderDevice,
+            faceEnvironmentMaterialDesc,
+            error
+        );
+
+        if (!faceEnvironmentMaterial.has_value())
+        {
+            return setupFailure(
+                "Point-shadow environment material creation failed for face " +
+                std::to_string(face) + ": " + error
+            );
+        }
+
+        pointShadowEnvironmentMaterials[face].emplace(
+            *faceEnvironmentMaterial
+        );
+    }
+
     Render::MeshDesc meshDesc{};
     meshDesc.vertexBuffer = vertexBuffer.handle;
     meshDesc.vertexCount =
@@ -1533,7 +1784,85 @@ int main()
         );
     }
 
-    // Submit matching geometry to the shadow and visible scenes.
+    // Scenes retain non-owning references, so keep each face's renderables
+    // and scene alive for the lifetime of the runtime.
+    std::array<std::optional<Render::Renderable>, pointShadowFaceCount>
+        pointShadowCubeRenderables{};
+
+    std::array<std::optional<Render::Renderable>, pointShadowFaceCount>
+        pointShadowEnvironmentRenderables{};
+
+    std::array<std::optional<Render::Scene>, pointShadowFaceCount>
+        pointShadowScenes{};
+
+    for (std::size_t face = 0U; face < pointShadowFaceCount; ++face)
+    {
+        Render::RenderableDesc faceCubeDesc = shadowCubeRenderableDesc;
+        faceCubeDesc.material = *pointShadowCubeMaterials[face];
+
+        auto faceCube = Render::Renderable::Create(
+            renderDevice,
+            faceCubeDesc,
+            error
+        );
+
+        if (!faceCube.has_value())
+        {
+            return setupFailure(
+                "Point-shadow cube renderable creation failed for face " +
+                std::to_string(face) + ": " + error
+            );
+        }
+
+        pointShadowCubeRenderables[face].emplace(*faceCube);
+
+        Render::RenderableDesc faceEnvironmentDesc =
+            shadowEnvironmentRenderableDesc;
+        faceEnvironmentDesc.material =
+            *pointShadowEnvironmentMaterials[face];
+
+        auto faceEnvironment = Render::Renderable::Create(
+            renderDevice,
+            faceEnvironmentDesc,
+            error
+        );
+
+        if (!faceEnvironment.has_value())
+        {
+            return setupFailure(
+                "Point-shadow environment renderable creation failed for face " +
+                std::to_string(face) + ": " + error
+            );
+        }
+
+        pointShadowEnvironmentRenderables[face].emplace(*faceEnvironment);
+
+        pointShadowScenes[face].emplace(renderDevice);
+
+        if (!pointShadowScenes[face]->Submit(
+            *pointShadowCubeRenderables[face],
+            error
+        ))
+        {
+            return setupFailure(
+                "Submitting point-shadow cube failed for face " +
+                std::to_string(face) + ": " + error
+            );
+        }
+
+        if (!pointShadowScenes[face]->Submit(
+            *pointShadowEnvironmentRenderables[face],
+            error
+        ))
+        {
+            return setupFailure(
+                "Submitting point-shadow environment failed for face " +
+                std::to_string(face) + ": " + error
+            );
+        }
+    }
+
+    // Submit matching geometry to the directional shadow and visible scenes.
     Render::Scene scene(renderDevice);
     Render::Scene shadowScene(renderDevice);
 
@@ -1633,6 +1962,103 @@ int main()
         );
     }
 
+    // Six 90-degree cameras look outward from the first point light.
+    // Face ordering matches SamplePointShadowDepth in scene.frag:
+    // +X, -X, +Y, -Y, +Z, -Z.
+    const std::array<Math::Vector3, pointShadowFaceCount>
+        pointShadowDirections{{
+            { 1.0F,  0.0F,  0.0F},
+            {-1.0F,  0.0F,  0.0F},
+            { 0.0F,  1.0F,  0.0F},
+            { 0.0F, -1.0F,  0.0F},
+            { 0.0F,  0.0F,  1.0F},
+            { 0.0F,  0.0F, -1.0F}
+        }};
+
+    const Math::Vector3 pointLightPosition =
+        lightingSettings.pointLights[0].position;
+
+    const float pointLightRange =
+        lightingSettings.pointLights[0].range;
+
+    std::array<std::optional<Math::Camera>, pointShadowFaceCount>
+        pointShadowCameras{};
+
+    for (std::size_t face = 0U; face < pointShadowFaceCount; ++face)
+    {
+        const Math::Vector3 direction = pointShadowDirections[face];
+
+        const float pitch = std::asin(
+            std::clamp(direction.y, -1.0F, 1.0F)
+        );
+
+        const float yaw = std::atan2(
+            -direction.x,
+            -direction.z
+        );
+
+        Math::CameraDesc faceCameraDesc{};
+        faceCameraDesc.transform.position = pointLightPosition;
+        faceCameraDesc.transform.rotation =
+            Math::Quaternion::FromEulerRadians({
+                pitch,
+                yaw,
+                0.0F
+            });
+        faceCameraDesc.projectionType =
+            Math::CameraProjectionType::Perspective;
+        faceCameraDesc.verticalFovRadians = 1.57079632679F;
+        faceCameraDesc.aspectRatio = 1.0F;
+        faceCameraDesc.nearPlane = 0.1F;
+        faceCameraDesc.farPlane = pointLightRange;
+
+        auto faceCamera = Math::Camera::Create(
+            faceCameraDesc,
+            error
+        );
+
+        if (!faceCamera.has_value())
+        {
+            return setupFailure(
+                "Point-shadow camera creation failed for face " +
+                std::to_string(face) + ": " + error
+            );
+        }
+
+        pointShadowCameras[face].emplace(*faceCamera);
+    }
+
+    // Upload all seven matrices used by the visible scene:
+    // one directional matrix and six point-light face matrices.
+    PointShadowUniformData pointShadowUniform{};
+    pointShadowUniform.directionalLightViewProjection =
+        shadowCamera->GetViewProjectionMatrix().Data();
+
+    pointShadowUniform.pointLightPositionRange = {
+        pointLightPosition.x,
+        pointLightPosition.y,
+        pointLightPosition.z,
+        pointLightRange
+    };
+
+    for (std::size_t face = 0U; face < pointShadowFaceCount; ++face)
+    {
+        pointShadowUniform.pointLightViewProjection[face] =
+            pointShadowCameras[face]->GetViewProjectionMatrix().Data();
+    }
+
+    if (!renderDevice.WriteBuffer(
+        pointShadowDataBuffer.handle,
+        0U,
+        std::as_bytes(std::span{&pointShadowUniform, 1U}),
+        error
+    ))
+    {
+        return setupFailure(
+            "Point-shadow matrix buffer upload failed: " + error
+        );
+    }
+
     Math::CameraControllerSettings cameraControllerSettings{};
     cameraControllerSettings.movementSpeed = 4.5F;
     cameraControllerSettings.lookSensitivity = 0.0012F;
@@ -1691,6 +2117,33 @@ int main()
     shadowFrameDesc.clearColorEnabled = false;
     shadowFrameDesc.clearDepthEnabled = true;
     shadowFrameDesc.depthClearValue = 1.0F;
+
+    std::array<Render::FrameRenderDesc, pointShadowFaceCount>
+        pointShadowFrameDescs{};
+
+    for (std::size_t face = 0U; face < pointShadowFaceCount; ++face)
+    {
+        auto& faceFrameDesc = pointShadowFrameDescs[face];
+
+        faceFrameDesc.renderTarget = pointShadowRenderTargets[face];
+        faceFrameDesc.viewport = {
+            0.0F,
+            0.0F,
+            static_cast<float>(pointShadowMapExtent),
+            static_cast<float>(pointShadowMapExtent),
+            0.0F,
+            1.0F
+        };
+        faceFrameDesc.scissor = {
+            0,
+            0,
+            pointShadowMapExtent,
+            pointShadowMapExtent
+        };
+        faceFrameDesc.clearColorEnabled = false;
+        faceFrameDesc.clearDepthEnabled = true;
+        faceFrameDesc.depthClearValue = 1.0F;
+    }
 
     Core::LogInfo("3D fly-around test level initialized.");
     Core::LogInfo("Directional shadow map enabled at 1024 x 1024.");
@@ -1890,28 +2343,64 @@ int main()
             !shadowCube->SetTransform(rotatingCubeTransform, error))
         {
             Core::LogError(
-                "Cube or shadow transform update failed: " + error
+                "Cube or directional shadow transform update failed: " + error
             );
             exitCode = EXIT_FAILURE;
             break;
         }
 
-        const std::array<Render::FrameRenderPass, 2U> renderPasses{{
+        for (std::size_t face = 0U; face < pointShadowFaceCount; ++face)
+        {
+            if (!pointShadowCubeRenderables[face]->SetTransform(
+                rotatingCubeTransform,
+                error
+            ))
             {
-                &shadowScene,
-                &*shadowCamera,
-                shadowFrameDesc,
-                shadowCameraBuffer.handle,
-                0U
-            },
-            {
-                &scene,
-                &*camera,
-                frameDesc,
-                cameraBuffer.handle,
-                0U
+                Core::LogError(
+                    "Point-shadow cube transform update failed for face " +
+                    std::to_string(face) + ": " + error
+                );
+                exitCode = EXIT_FAILURE;
+                break;
             }
-        }};
+        }
+
+        if (exitCode != EXIT_SUCCESS)
+        {
+            break;
+        }
+
+        std::array<
+            Render::FrameRenderPass,
+            pointShadowFaceCount + 2U
+        > renderPasses{};
+
+        for (std::size_t face = 0U; face < pointShadowFaceCount; ++face)
+        {
+            renderPasses[face] = {
+                &*pointShadowScenes[face],
+                &*pointShadowCameras[face],
+                pointShadowFrameDescs[face],
+                pointShadowCameraBuffers[face],
+                0U
+            };
+        }
+
+        renderPasses[pointShadowFaceCount] = {
+            &shadowScene,
+            &*shadowCamera,
+            shadowFrameDesc,
+            shadowCameraBuffer.handle,
+            0U
+        };
+
+        renderPasses[pointShadowFaceCount + 1U] = {
+            &scene,
+            &*camera,
+            frameDesc,
+            cameraBuffer.handle,
+            0U
+        };
 
         if (!frameRenderer->Render(renderPasses, error))
         {
