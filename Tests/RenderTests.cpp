@@ -3,6 +3,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdlib>
+#include <cstring>
 #include <iostream>
 #include <string>
 #include <span>
@@ -40,6 +41,9 @@ int main()
     using Katz::Render::PrimitiveTopology;
     using Katz::Render::IndexType;
     using Katz::Render::RenderTargetDesc;
+    using Katz::Render::VertexAttributeDesc;
+    using Katz::Render::VertexAttributeFormat;
+    using Katz::Render::VertexInputLayout;
 
     NullRenderDevice device;
 
@@ -902,6 +906,16 @@ int main()
     pipelineDesc.fragmentShader = secondShader.handle;
     pipelineDesc.topology = PrimitiveTopology::TriangleList;
 
+    pipelineDesc.vertexInput.strideBytes = 20U;
+    pipelineDesc.vertexInput.attributes = {
+        VertexAttributeDesc{
+            0U, VertexAttributeFormat::Float32x3, 0U
+        },
+        VertexAttributeDesc{
+            1U, VertexAttributeFormat::Float32x2, 12U
+        }
+    };
+
     GraphicsPipelineDesc invalidVertexPipeline = pipelineDesc;
     invalidVertexPipeline.vertexShader = secondShader.handle;
     invalidVertexPipeline.fragmentShader = vertexPipelineShader.handle;
@@ -928,6 +942,66 @@ int main()
     if (!Check(
         !device.CreateGraphicsPipeline(invalidTopologyPipeline).Succeeded(),
         "Unsupported primitive topologies must be rejected."
+    ))
+        return EXIT_FAILURE;
+
+    GraphicsPipelineDesc invalidZeroStridePipeline = pipelineDesc;
+    invalidZeroStridePipeline.vertexInput.strideBytes = 0U;
+
+    if (!Check(
+        !device.CreateGraphicsPipeline(invalidZeroStridePipeline).Succeeded(),
+        "Non-empty vertex layouts must have a non-zero stride."
+    ))
+        return EXIT_FAILURE;
+
+    GraphicsPipelineDesc invalidAttributeRangePipeline = pipelineDesc;
+    invalidAttributeRangePipeline.vertexInput.attributes[1].offsetBytes = 16U;
+
+    if (!Check(
+        !device.CreateGraphicsPipeline(
+            invalidAttributeRangePipeline
+        ).Succeeded(),
+        "Vertex attributes extending beyond the stride must be rejected."
+    ))
+        return EXIT_FAILURE;
+
+    GraphicsPipelineDesc invalidDuplicateLocationPipeline = pipelineDesc;
+    invalidDuplicateLocationPipeline.vertexInput.attributes[1].location = 0U;
+
+    if (!Check(
+        !device.CreateGraphicsPipeline(
+            invalidDuplicateLocationPipeline
+        ).Succeeded(),
+        "Duplicate vertex attribute locations must be rejected."
+    ))
+        return EXIT_FAILURE;
+
+    GraphicsPipelineDesc invalidFormatPipeline = pipelineDesc;
+    invalidFormatPipeline.vertexInput.attributes[0].format =
+        static_cast<VertexAttributeFormat>(255U);
+
+    if (!Check(
+        !device.CreateGraphicsPipeline(invalidFormatPipeline).Succeeded(),
+        "Unsupported vertex attribute formats must be rejected."
+    ))
+        return EXIT_FAILURE;
+
+    GraphicsPipelineDesc invalidAlignmentPipeline = pipelineDesc;
+    invalidAlignmentPipeline.vertexInput.attributes[1].offsetBytes = 14U;
+
+    if (!Check(
+        !device.CreateGraphicsPipeline(invalidAlignmentPipeline).Succeeded(),
+        "Misaligned floating-point vertex attributes must be rejected."
+    ))
+        return EXIT_FAILURE;
+
+    GraphicsPipelineDesc invalidEmptyStridePipeline = pipelineDesc;
+    invalidEmptyStridePipeline.vertexInput.strideBytes = 20U;
+    invalidEmptyStridePipeline.vertexInput.attributes.clear();
+
+    if (!Check(
+        !device.CreateGraphicsPipeline(invalidEmptyStridePipeline).Succeeded(),
+        "An empty vertex layout must use a zero stride."
     ))
         return EXIT_FAILURE;
 
@@ -965,8 +1039,18 @@ int main()
         storedPipelineDescription->fragmentShader ==
             secondShader.handle &&
         storedPipelineDescription->topology ==
-            PrimitiveTopology::TriangleList,
-        "Graphics pipeline description should be preserved."
+            PrimitiveTopology::TriangleList &&
+        storedPipelineDescription->vertexInput.strideBytes == 20U &&
+        storedPipelineDescription->vertexInput.attributes.size() == 2U &&
+        storedPipelineDescription->vertexInput.attributes[0].location == 0U &&
+        storedPipelineDescription->vertexInput.attributes[0].format ==
+            VertexAttributeFormat::Float32x3 &&
+        storedPipelineDescription->vertexInput.attributes[0].offsetBytes == 0U &&
+        storedPipelineDescription->vertexInput.attributes[1].location == 1U &&
+        storedPipelineDescription->vertexInput.attributes[1].format ==
+            VertexAttributeFormat::Float32x2 &&
+        storedPipelineDescription->vertexInput.attributes[1].offsetBytes == 12U,
+        "Graphics pipeline description and vertex input layout should be preserved."
     ))
         return EXIT_FAILURE;
 
@@ -1027,7 +1111,24 @@ int main()
     indexBufferDesc.sizeBytes = 32U;
     indexBufferDesc.usage = BufferUsage::Index;
 
-    const auto indexBuffer = device.CreateBuffer(indexBufferDesc);
+    std::array<std::byte, 32> indexInitialData{};
+    const std::array<std::uint32_t, 2> validIndexValues{1U, 2U};
+    const std::uint16_t outOfRangeIndex = 6U;
+
+    std::memcpy(
+        indexInitialData.data(),
+        validIndexValues.data(),
+        sizeof(validIndexValues)
+    );
+
+    std::memcpy(
+        indexInitialData.data() + 14U * sizeof(std::uint16_t),
+        &outOfRangeIndex,
+        sizeof(outOfRangeIndex)
+    );
+
+    const auto indexBuffer =
+        device.CreateBuffer(indexBufferDesc, indexInitialData);
 
     if (!Check(
         indexBuffer.Succeeded(),
@@ -1345,6 +1446,12 @@ int main()
         return EXIT_FAILURE;
 
     if (!Check(
+        !device.Draw(1U, 1U, 6U, 0U, error),
+        "Draws fetching vertices beyond vertex buffer capacity must fail."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
         device.BindIndexBuffer(
             indexBuffer.handle,
             0U,
@@ -1364,6 +1471,18 @@ int main()
     if (!Check(
         !device.DrawIndexed(0U, 1U, 0U, 0, 0U, error),
         "Zero-index draw commands must be rejected."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !device.DrawIndexed(1U, 1U, 0U, -2, 0U, error),
+        "Indexed draws producing negative vertex indices must fail."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !device.DrawIndexed(1U, 1U, 14U, 0, 0U, error),
+        "Indexed draws referencing vertices beyond buffer capacity must fail."
     ))
         return EXIT_FAILURE;
 

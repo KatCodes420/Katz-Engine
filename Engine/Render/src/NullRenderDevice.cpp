@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <exception>
 #include <limits>
 #include <stdexcept>
@@ -95,6 +96,154 @@ namespace Katz::Render
             }
 
             return false;
+        }
+
+        std::uint32_t GetVertexAttributeFormatSize(
+            VertexAttributeFormat format
+        ) noexcept
+        {
+            switch (format)
+            {
+                case VertexAttributeFormat::Float32:
+                    return 4U;
+
+                case VertexAttributeFormat::Float32x2:
+                    return 8U;
+
+                case VertexAttributeFormat::Float32x3:
+                    return 12U;
+
+                case VertexAttributeFormat::Float32x4:
+                    return 16U;
+
+                case VertexAttributeFormat::UNorm8x4:
+                    return 4U;
+            }
+
+            return 0U;
+        }
+
+        bool IsVertexFetchRangeValid(
+            const VertexInputLayout& layout,
+            std::uint64_t bufferSizeBytes,
+            std::uint64_t bufferOffsetBytes,
+            std::uint64_t firstVertex,
+            std::uint64_t vertexCount
+        ) noexcept
+        {
+            if (layout.attributes.empty())
+            {
+                return true;
+            }
+
+            if (layout.strideBytes == 0U ||
+                vertexCount == 0U ||
+                bufferOffsetBytes > bufferSizeBytes)
+            {
+                return false;
+            }
+
+            std::uint64_t maximumAttributeEnd = 0U;
+
+            for (const VertexAttributeDesc& attribute : layout.attributes)
+            {
+                const std::uint32_t attributeSize =
+                    GetVertexAttributeFormatSize(attribute.format);
+
+                if (attributeSize == 0U ||
+                    attribute.offsetBytes > layout.strideBytes ||
+                    attributeSize >
+                        layout.strideBytes - attribute.offsetBytes)
+                {
+                    return false;
+                }
+
+                const std::uint64_t attributeEnd =
+                    static_cast<std::uint64_t>(attribute.offsetBytes) +
+                    attributeSize;
+
+                maximumAttributeEnd =
+                    std::max(maximumAttributeEnd, attributeEnd);
+            }
+
+            const std::uint64_t availableBytes =
+                bufferSizeBytes - bufferOffsetBytes;
+
+            if (maximumAttributeEnd > availableBytes)
+            {
+                return false;
+            }
+
+            const std::uint64_t lastVertexOffset =
+                vertexCount - 1U;
+
+            if (firstVertex >
+                std::numeric_limits<std::uint64_t>::max() -
+                    lastVertexOffset)
+            {
+                return false;
+            }
+
+            const std::uint64_t lastVertex =
+                firstVertex + lastVertexOffset;
+
+            const std::uint64_t remainingBytes =
+                availableBytes - maximumAttributeEnd;
+
+            return lastVertex <=
+                remainingBytes / layout.strideBytes;
+        }
+
+        bool IsValidVertexInputLayout(
+            const VertexInputLayout& layout
+        ) noexcept
+        {
+            if (layout.attributes.empty())
+            {
+                return layout.strideBytes == 0U;
+            }
+
+            if (layout.strideBytes == 0U)
+            {
+                return false;
+            }
+
+            for (std::size_t i = 0; i < layout.attributes.size(); ++i)
+            {
+                const VertexAttributeDesc& attribute =
+                    layout.attributes[i];
+
+                const std::uint32_t attributeSize =
+                    GetVertexAttributeFormatSize(attribute.format);
+
+                if (attributeSize == 0U ||
+                    attribute.offsetBytes > layout.strideBytes ||
+                    attributeSize >
+                        layout.strideBytes - attribute.offsetBytes)
+                {
+                    return false;
+                }
+
+                const std::uint32_t requiredAlignment =
+                    attribute.format == VertexAttributeFormat::UNorm8x4
+                        ? 1U
+                        : 4U;
+
+                if (attribute.offsetBytes % requiredAlignment != 0U)
+                {
+                    return false;
+                }
+
+                for (std::size_t j = 0; j < i; ++j)
+                {
+                    if (layout.attributes[j].location == attribute.location)
+                    {
+                        return false;
+                    }
+                }
+            }
+
+            return true;
         }
 
         std::uint32_t GetBytesPerPixel(TextureFormat format) noexcept
@@ -617,6 +766,21 @@ namespace Katz::Render
             return false;
         }
 
+        const VertexInputLayout& vertexInput =
+            m_graphicsPipelines[m_boundGraphicsPipeline.index].desc.vertexInput;
+
+        if (!IsVertexFetchRangeValid(
+            vertexInput,
+            vertexSlot.desc.sizeBytes,
+            m_boundVertexBufferOffset,
+            firstVertex,
+            vertexCount
+        ))
+        {
+            error = "Draw exceeds the bound vertex buffer's attribute range.";
+            return false;
+        }
+
         constexpr std::uint32_t maxValue =
             std::numeric_limits<std::uint32_t>::max();
 
@@ -765,6 +929,70 @@ namespace Katz::Render
         {
             error = "Indexed draw range exceeds the supported integer range.";
             return false;
+        }
+
+        const VertexInputLayout& vertexInput =
+            m_graphicsPipelines[m_boundGraphicsPipeline.index].desc.vertexInput;
+
+        if (!vertexInput.attributes.empty())
+        {
+            std::uint64_t maximumVertexIndex = 0U;
+
+            for (std::uint32_t i = 0U; i < indexCount; ++i)
+            {
+                const std::uint64_t indexByteOffset =
+                    m_boundIndexBufferOffset +
+                    firstIndexBytes +
+                    static_cast<std::uint64_t>(i) * indexSize;
+
+                const std::byte* indexData =
+                    indexSlot.data.data() +
+                    static_cast<std::size_t>(indexByteOffset);
+
+                std::uint32_t rawIndex = 0U;
+
+                if (m_boundIndexType == IndexType::UInt16)
+                {
+                    std::uint16_t value = 0U;
+                    std::memcpy(&value, indexData, sizeof(value));
+                    rawIndex = value;
+                }
+                else
+                {
+                    std::memcpy(
+                        &rawIndex,
+                        indexData,
+                        sizeof(rawIndex)
+                    );
+                }
+
+                const std::int64_t effectiveVertexIndex =
+                    static_cast<std::int64_t>(rawIndex) +
+                    static_cast<std::int64_t>(vertexOffset);
+
+                if (effectiveVertexIndex < 0)
+                {
+                    error = "Indexed draw produces a negative vertex index.";
+                    return false;
+                }
+
+                maximumVertexIndex = std::max(
+                    maximumVertexIndex,
+                    static_cast<std::uint64_t>(effectiveVertexIndex)
+                );
+            }
+
+            if (!IsVertexFetchRangeValid(
+                vertexInput,
+                vertexSlot.desc.sizeBytes,
+                m_boundVertexBufferOffset,
+                maximumVertexIndex,
+                1U
+            ))
+            {
+                error = "Indexed draw exceeds the bound vertex buffer's attribute range.";
+                return false;
+            }
         }
 
         if (m_recordingStats.indexedDrawCallCount ==
@@ -1636,6 +1864,14 @@ namespace Katz::Render
             return {{}, "Unsupported graphics pipeline topology."};
         }
 
+        if (!IsValidVertexInputLayout(desc.vertexInput))
+        {
+            return {
+                {},
+                "Graphics pipeline contains an invalid vertex input layout."
+            };
+        }
+
         if (!IsShaderHandleValid(desc.vertexShader))
         {
             return {{}, "Invalid or stale vertex shader handle."};
@@ -1806,7 +2042,7 @@ namespace Katz::Render
     std::optional<GraphicsPipelineDesc>
     NullRenderDevice::GetGraphicsPipelineDesc(
         GraphicsPipelineHandle handle
-    ) const noexcept
+    ) const
     {
         if (!m_initialized ||
             !IsGraphicsPipelineHandleValid(handle))

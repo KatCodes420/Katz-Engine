@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <limits>
 #include <string>
+#include <vector>
 
 namespace Katz::Render
 {
@@ -200,6 +201,30 @@ namespace Katz::Render
         TextureFormat format{TextureFormat::RGBA8_UNorm};
     };
 
+
+    enum class VertexAttributeFormat : std::uint8_t
+    {
+        Float32,
+        Float32x2,
+        Float32x3,
+        Float32x4,
+        UNorm8x4
+    };
+
+    struct VertexAttributeDesc final
+    {
+        std::uint32_t location{0};
+        VertexAttributeFormat format{VertexAttributeFormat::Float32x3};
+        std::uint32_t offsetBytes{0};
+    };
+
+    struct VertexInputLayout final
+    {
+        // Zero stride and no attributes represents an empty vertex layout.
+        std::uint32_t strideBytes{0};
+        std::vector<VertexAttributeDesc> attributes;
+    };
+
     struct SamplerDesc final
     {
         SamplerFilter minFilter{SamplerFilter::Linear};
@@ -220,6 +245,7 @@ namespace Katz::Render
         ShaderHandle vertexShader{};
         ShaderHandle fragmentShader{};
         PrimitiveTopology topology{PrimitiveTopology::TriangleList};
+        VertexInputLayout vertexInput{};
     };
 
     struct RenderTargetDesc final

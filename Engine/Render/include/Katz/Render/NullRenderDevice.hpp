@@ -95,7 +95,7 @@ namespace Katz::Render
         [[nodiscard]] std::optional<GraphicsPipelineDesc>
         GetGraphicsPipelineDesc(
             GraphicsPipelineHandle handle
-        ) const noexcept override;
+        ) const override;
 
         bool BindGraphicsPipeline(
             GraphicsPipelineHandle handle,

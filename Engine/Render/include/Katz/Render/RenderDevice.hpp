@@ -92,7 +92,7 @@ namespace Katz::Render
         [[nodiscard]] virtual std::optional<GraphicsPipelineDesc>
         GetGraphicsPipelineDesc(
             GraphicsPipelineHandle handle
-        ) const noexcept = 0;
+        ) const = 0;
 
         virtual bool BindGraphicsPipeline(
             GraphicsPipelineHandle handle,
