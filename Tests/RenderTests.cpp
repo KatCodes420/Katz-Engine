@@ -168,7 +168,7 @@ int main()
     // Initialize.
     RenderDeviceDesc deviceDesc;
     deviceDesc.applicationName = "Katz Engine Renderer Tests";
-    deviceDesc.maximumBufferBytes = 128U;
+    deviceDesc.maximumBufferBytes = 256U;
     deviceDesc.maximumTextureBytes = 128U;
     deviceDesc.maximumTextureDimension2D = 64U;
     deviceDesc.maximumSamplerCount = 2U;
@@ -259,7 +259,7 @@ int main()
         return EXIT_FAILURE;
 
     BufferDesc oversizedBuffer = bufferDesc;
-    oversizedBuffer.sizeBytes = 129U;
+    oversizedBuffer.sizeBytes = 257U;
 
     if (!Check(
         !device.CreateBuffer(oversizedBuffer).Succeeded(),
@@ -2073,6 +2073,14 @@ int main()
     lightingSettings.lightIntensity = 0.75F;
     lightingSettings.ambientStrength = 0.20F;
     lightingSettings.diffuseStrength = 0.85F;
+    lightingSettings.pointLightCount = 1U;
+    lightingSettings.pointLights[0].position = {1.0F, 2.0F, 3.0F};
+    lightingSettings.pointLights[0].color = {0.4F, 0.6F, 1.0F};
+    lightingSettings.pointLights[0].intensity = 2.0F;
+    lightingSettings.pointLights[0].range = 12.0F;
+    lightingSettings.pointLights[0].attenuationConstant = 1.0F;
+    lightingSettings.pointLights[0].attenuationLinear = 0.08F;
+    lightingSettings.pointLights[0].attenuationQuadratic = 0.02F;
 
     Katz::Render::LightingUniformData lightingUniformData{};
 
@@ -2104,8 +2112,14 @@ int main()
         lightingUniformData.lightColorIntensity[3] == 0.75F &&
         lightingUniformData.surfaceResponse[0] == 0.20F &&
         lightingUniformData.surfaceResponse[1] == 0.85F &&
-        lightingUniformData.surfaceResponse[2] == 0.0F &&
-        lightingUniformData.surfaceResponse[3] == 0.0F,
+        lightingUniformData.surfaceResponse[2] == 1.0F &&
+        lightingUniformData.surfaceResponse[3] == 0.0F &&
+        lightingUniformData.pointLights[0].positionRange[0] == 1.0F &&
+        lightingUniformData.pointLights[0].positionRange[1] == 2.0F &&
+        lightingUniformData.pointLights[0].positionRange[2] == 3.0F &&
+        lightingUniformData.pointLights[0].positionRange[3] == 12.0F &&
+        lightingUniformData.pointLights[0].colorIntensity[3] == 2.0F &&
+        lightingUniformData.pointLights[0].attenuation[0] == 1.0F,
         "Lighting uniforms should contain a normalized direction and configured light response."
     ))
         return EXIT_FAILURE;
@@ -2138,10 +2152,69 @@ int main()
     ))
         return EXIT_FAILURE;
 
+    invalidLightingSettings = lightingSettings;
+    invalidLightingSettings.pointLights[0].range = 0.0F;
+
+    if (!Check(
+        !Katz::Render::BuildLightingUniformData(
+            invalidLightingSettings,
+            lightingUniformData,
+            error
+        ) &&
+        !error.empty(),
+        "Point lights with a zero range must be rejected."
+    ))
+        return EXIT_FAILURE;
+
+    invalidLightingSettings = lightingSettings;
+    invalidLightingSettings.pointLights[0].attenuationConstant = 0.0F;
+    invalidLightingSettings.pointLights[0].attenuationLinear = 0.0F;
+    invalidLightingSettings.pointLights[0].attenuationQuadratic = 0.0F;
+
+    if (!Check(
+        !Katz::Render::BuildLightingUniformData(
+            invalidLightingSettings,
+            lightingUniformData,
+            error
+        ) &&
+        !error.empty(),
+        "Point lights with zero attenuation coefficients must be rejected."
+    ))
+        return EXIT_FAILURE;
+
+    invalidLightingSettings = lightingSettings;
+    invalidLightingSettings.pointLightCount =
+        Katz::Render::MaximumPointLights + 1U;
+
+    if (!Check(
+        !Katz::Render::BuildLightingUniformData(
+            invalidLightingSettings,
+            lightingUniformData,
+            error
+        ) &&
+        !error.empty(),
+        "Point light counts above the supported maximum must be rejected."
+    ))
+        return EXIT_FAILURE;
+
+    BufferDesc lightingUniformBufferDesc;
+    lightingUniformBufferDesc.sizeBytes =
+        sizeof(Katz::Render::LightingUniformData);
+    lightingUniformBufferDesc.usage = BufferUsage::Uniform;
+
+    const auto lightingUniformBuffer =
+        device.CreateBuffer(lightingUniformBufferDesc);
+
+    if (!Check(
+        lightingUniformBuffer.Succeeded(),
+        "Lighting uniform buffer creation should succeed."
+    ))
+        return EXIT_FAILURE;
+
     if (!Check(
         Katz::Render::WriteLightingUniformBuffer(
             device,
-            cameraUniformBuffer.handle,
+            lightingUniformBuffer.handle,
             0U,
             lightingSettings,
             error

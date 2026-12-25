@@ -80,11 +80,12 @@ Vulkan is the current first renderer. Keep the rendering abstraction backend-neu
 - [x] Cameras and transforms.
 - [x] Mesh rendering.
 - [x] Materials and material instances.
-- [ ] Basic directional diffuse lighting with per-face normals.
+- [x] Basic directional diffuse lighting with per-face normals.
 - [ ] Physically based rendering.
 - [ ] Forward+ rendering path.
 - [ ] Deferred rendering path.
-- [ ] Multiple light types and real-time shadows.
+- [x] Multiple light types (directional and point lights).
+- [ ] Shadow mapping and real-time shadows.
 - [ ] Environment lighting.
 - [ ] Reflections and post-processing.
 - [ ] Frustum and occlusion culling.
@@ -372,13 +373,15 @@ Implemented baseline:
 
 Current graphics work:
 
-- [ ] Basic directional diffuse lighting using per-face surface normals.
-- [ ] Configurable light and material parameters.
-- [ ] Multiple light types and shadow mapping.
+- [x] Basic directional diffuse lighting using per-face surface normals.
+- [x] Configurable light and material parameters.
+- [x] Multiple light types (directional and point lights).
+- [ ] Shadow mapping.
 - [ ] Physically based rendering.
 
-The directional-lighting item is not complete until the runtime shader build,
-automated tests, and visual inspection all succeed.
+Directional and point-light rendering, configurable lighting parameters, and
+per-face diffuse shading have passed runtime shader compilation, automated tests,
+and visual inspection. Shadow mapping remains outstanding.
 
 ## Architectural decisions to validate
 

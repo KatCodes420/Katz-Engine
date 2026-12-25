@@ -26,15 +26,37 @@ namespace Katz::Render
         std::array<float, 16U> model{};
     };
 
-    // Three std140-compatible vec4 values for the fragment shader.
+    inline constexpr std::size_t MaximumPointLights = 4U;
+
+    // Three std140-compatible vec4 values per point light.
+    struct alignas(16) PointLightUniformData final
+    {
+        std::array<float, 4U> positionRange{};
+        std::array<float, 4U> colorIntensity{};
+        std::array<float, 4U> attenuation{};
+    };
+
+    // std140-compatible lighting data shared by all scene materials.
     struct alignas(16) LightingUniformData final
     {
         std::array<float, 4U> lightDirection{};
         std::array<float, 4U> lightColorIntensity{};
         std::array<float, 4U> surfaceResponse{};
+        std::array<PointLightUniformData, MaximumPointLights> pointLights{};
     };
 
-    // CPU-side lighting configuration. Direction is normalized when packed.
+    struct PointLightSettings final
+    {
+        Math::Vector3 position{};
+        Math::Vector3 color{1.0F, 1.0F, 1.0F};
+        float intensity{1.0F};
+        float range{12.0F};
+        float attenuationConstant{1.0F};
+        float attenuationLinear{0.09F};
+        float attenuationQuadratic{0.032F};
+    };
+
+    // CPU-side lighting configuration. Directions are normalized when packed.
     struct LightingSettings final
     {
         Math::Vector3 lightDirection{-0.45F, 0.80F, 0.60F};
@@ -42,9 +64,16 @@ namespace Katz::Render
         float lightIntensity{0.78F};
         float ambientStrength{0.22F};
         float diffuseStrength{1.0F};
+        std::array<PointLightSettings, MaximumPointLights> pointLights{};
+        std::size_t pointLightCount{0U};
     };
 
-    static_assert(sizeof(LightingUniformData) == 48U);
+    static_assert(sizeof(PointLightUniformData) == 48U);
+    static_assert(alignof(PointLightUniformData) == 16U);
+    static_assert(std::is_standard_layout_v<PointLightUniformData>);
+    static_assert(std::is_trivially_copyable_v<PointLightUniformData>);
+
+    static_assert(sizeof(LightingUniformData) == 240U);
     static_assert(alignof(LightingUniformData) == 16U);
     static_assert(std::is_standard_layout_v<LightingUniformData>);
     static_assert(std::is_trivially_copyable_v<LightingUniformData>);

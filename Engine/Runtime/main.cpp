@@ -745,6 +745,30 @@ int main()
 
     Render::LightingSettings lightingSettings{};
 
+    // Three colored point lights around the central test cube.
+    lightingSettings.pointLightCount = 3U;
+
+    lightingSettings.pointLights[0].position =
+        {-3.0F, 2.5F, 2.0F};
+    lightingSettings.pointLights[0].color =
+        {1.0F, 0.28F, 0.18F};
+    lightingSettings.pointLights[0].intensity = 1.6F;
+    lightingSettings.pointLights[0].range = 11.0F;
+
+    lightingSettings.pointLights[1].position =
+        {3.0F, 1.8F, 1.0F};
+    lightingSettings.pointLights[1].color =
+        {0.18F, 0.42F, 1.0F};
+    lightingSettings.pointLights[1].intensity = 1.6F;
+    lightingSettings.pointLights[1].range = 11.0F;
+
+    lightingSettings.pointLights[2].position =
+        {0.0F, 3.0F, -4.0F};
+    lightingSettings.pointLights[2].color =
+        {1.0F, 0.72F, 0.24F};
+    lightingSettings.pointLights[2].intensity = 1.2F;
+    lightingSettings.pointLights[2].range = 13.0F;
+
     if (!Render::WriteLightingUniformBuffer(
         renderDevice,
         lightingBuffer.handle,

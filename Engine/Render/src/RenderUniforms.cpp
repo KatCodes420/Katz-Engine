@@ -140,6 +140,12 @@ namespace Katz::Render
     {
         error.clear();
 
+        if (settings.pointLightCount > MaximumPointLights)
+        {
+            error = "Point light count exceeds the supported maximum.";
+            return false;
+        }
+
         const Math::Vector3& direction = settings.lightDirection;
         const Math::Vector3& color = settings.lightColor;
 
@@ -171,6 +177,52 @@ namespace Katz::Render
         {
             error = "Ambient and diffuse strengths must be in the range [0, 1].";
             return false;
+        }
+
+        for (std::size_t index = 0U;
+             index < settings.pointLightCount;
+             ++index)
+        {
+            const PointLightSettings& point = settings.pointLights[index];
+            const Math::Vector3& position = point.position;
+            const Math::Vector3& pointColor = point.color;
+
+            if (!std::isfinite(position.x) ||
+                !std::isfinite(position.y) ||
+                !std::isfinite(position.z) ||
+                !std::isfinite(pointColor.x) ||
+                !std::isfinite(pointColor.y) ||
+                !std::isfinite(pointColor.z) ||
+                !std::isfinite(point.intensity) ||
+                !std::isfinite(point.range) ||
+                !std::isfinite(point.attenuationConstant) ||
+                !std::isfinite(point.attenuationLinear) ||
+                !std::isfinite(point.attenuationQuadratic))
+            {
+                error = "Point light settings must contain only finite values.";
+                return false;
+            }
+
+            if (pointColor.x < 0.0F ||
+                pointColor.y < 0.0F ||
+                pointColor.z < 0.0F ||
+                point.intensity < 0.0F ||
+                point.range <= 0.0F)
+            {
+                error = "Point light color and intensity must be non-negative and range must be positive.";
+                return false;
+            }
+
+            if (point.attenuationConstant < 0.0F ||
+                point.attenuationLinear < 0.0F ||
+                point.attenuationQuadratic < 0.0F ||
+                (point.attenuationConstant == 0.0F &&
+                 point.attenuationLinear == 0.0F &&
+                 point.attenuationQuadratic == 0.0F))
+            {
+                error = "Point light attenuation must have non-negative coefficients and at least one positive coefficient.";
+                return false;
+            }
         }
 
         const double directionLength = std::sqrt(
@@ -206,9 +258,38 @@ namespace Katz::Render
         candidate.surfaceResponse = {
             settings.ambientStrength,
             settings.diffuseStrength,
-            0.0F,
+            static_cast<float>(settings.pointLightCount),
             0.0F
         };
+
+        for (std::size_t index = 0U;
+             index < settings.pointLightCount;
+             ++index)
+        {
+            const PointLightSettings& point = settings.pointLights[index];
+            PointLightUniformData& packed = candidate.pointLights[index];
+
+            packed.positionRange = {
+                point.position.x,
+                point.position.y,
+                point.position.z,
+                point.range
+            };
+
+            packed.colorIntensity = {
+                point.color.x,
+                point.color.y,
+                point.color.z,
+                point.intensity
+            };
+
+            packed.attenuation = {
+                point.attenuationConstant,
+                point.attenuationLinear,
+                point.attenuationQuadratic,
+                0.0F
+            };
+        }
 
         output = candidate;
         return true;

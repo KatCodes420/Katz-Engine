@@ -17,17 +17,17 @@ layout(set = 1, binding = 0, std140) uniform ObjectBlock
 
 layout(location = 0) out vec3 outColor;
 layout(location = 1) out vec3 outWorldNormal;
+layout(location = 2) out vec3 outWorldPosition;
 
 void main()
 {
     mat4 model = objectData.model;
 
-    gl_Position =
-        cameraData.viewProjection *
-        model *
-        vec4(inPosition, 1.0);
+    vec4 worldPosition = model * vec4(inPosition, 1.0);
+    gl_Position = cameraData.viewProjection * worldPosition;
 
     mat3 normalMatrix = transpose(inverse(mat3(model)));
     outWorldNormal = normalize(normalMatrix * inNormal);
+    outWorldPosition = worldPosition.xyz;
     outColor = inColor;
 }
