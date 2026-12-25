@@ -7,9 +7,14 @@
 #include <string>
 #include <span>
 #include <mutex>
+#include <functional>
+#include <vector>
 
 namespace Katz::Render
 {
+    using VulkanSurfaceCreateCallback =
+        std::function<VkResult(VkInstance, VkSurfaceKHR*)>;
+
     struct VulkanContextDesc final
     {
         std::string applicationName{"Katz Engine"};
@@ -22,10 +27,16 @@ namespace Katz::Render
         bool enableValidation{true};
         bool requireValidation{false};
         bool preferDiscreteGpu{true};
+
+        // Optional window-system integration. Required extensions must
+        // include VK_KHR_surface and the platform extension supplied by
+        // the window system (for example, GLFW).
+        std::vector<std::string> requiredInstanceExtensions;
+        VulkanSurfaceCreateCallback createSurface{};
     };
 
-    // Owns the Vulkan instance, selected physical device, logical device,
-    // and one graphics queue. This is the foundation for VulkanRenderDevice.
+    // Owns the Vulkan instance, optional window surface, selected physical
+    // device, logical device, and graphics/presentation queues.
     class VulkanContext final
     {
     public:
@@ -56,8 +67,12 @@ namespace Katz::Render
         [[nodiscard]] VkPhysicalDevice GetPhysicalDevice() const noexcept;
         [[nodiscard]] VkDevice GetDevice() const noexcept;
         [[nodiscard]] VkQueue GetGraphicsQueue() const noexcept;
+        [[nodiscard]] VkQueue GetPresentQueue() const noexcept;
+        [[nodiscard]] VkSurfaceKHR GetSurface() const noexcept;
+        [[nodiscard]] bool SupportsPresentation() const noexcept;
 
         [[nodiscard]] std::uint32_t GetGraphicsQueueFamilyIndex() const noexcept;
+        [[nodiscard]] std::uint32_t GetPresentQueueFamilyIndex() const noexcept;
 
         [[nodiscard]] const VkPhysicalDeviceProperties&
         GetPhysicalDeviceProperties() const noexcept;
@@ -79,11 +94,14 @@ namespace Katz::Render
 
         VkInstance m_instance{VK_NULL_HANDLE};
         VkDebugUtilsMessengerEXT m_debugMessenger{VK_NULL_HANDLE};
+        VkSurfaceKHR m_surface{VK_NULL_HANDLE};
         VkPhysicalDevice m_physicalDevice{VK_NULL_HANDLE};
         VkDevice m_device{VK_NULL_HANDLE};
         VkQueue m_graphicsQueue{VK_NULL_HANDLE};
+        VkQueue m_presentQueue{VK_NULL_HANDLE};
 
         std::uint32_t m_graphicsQueueFamilyIndex{InvalidQueueFamily};
+        std::uint32_t m_presentQueueFamilyIndex{InvalidQueueFamily};
 
         VkPhysicalDeviceProperties m_physicalDeviceProperties{};
 

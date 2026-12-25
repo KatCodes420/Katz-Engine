@@ -360,6 +360,28 @@ if(KATZ_BUILD_TESTS)
 
 
     if(KATZ_ENABLE_VULKAN)
+        add_executable(katz_vulkan_surface_tests
+            Tests/VulkanSurfaceTests.cpp
+        )
+
+        target_link_libraries(katz_vulkan_surface_tests
+            PRIVATE
+                Katz::Vulkan
+                glfw
+        )
+
+        katz_enable_warnings(katz_vulkan_surface_tests)
+
+        add_test(
+            NAME Katz.Render.VulkanSurface
+            COMMAND katz_vulkan_surface_tests
+        )
+
+        set_tests_properties(
+            Katz.Render.VulkanSurface
+            PROPERTIES SKIP_RETURN_CODE 77
+        )
+
         add_executable(katz_vulkan_tests
             Tests/VulkanContextTests.cpp
         )

@@ -171,6 +171,7 @@ namespace Katz::Render
             VkPhysicalDevice physicalDevice{VK_NULL_HANDLE};
             VkPhysicalDeviceProperties properties{};
             std::uint32_t graphicsQueueFamily{VulkanContext::InvalidQueueFamily};
+            std::uint32_t presentQueueFamily{VulkanContext::InvalidQueueFamily};
             int score{std::numeric_limits<int>::min()};
         };
     }
@@ -201,15 +202,23 @@ namespace Katz::Render
         m_instance = std::exchange(other.m_instance, VK_NULL_HANDLE);
         m_debugMessenger =
             std::exchange(other.m_debugMessenger, VK_NULL_HANDLE);
+        m_surface = std::exchange(other.m_surface, VK_NULL_HANDLE);
         m_physicalDevice =
             std::exchange(other.m_physicalDevice, VK_NULL_HANDLE);
         m_device = std::exchange(other.m_device, VK_NULL_HANDLE);
         m_graphicsQueue =
             std::exchange(other.m_graphicsQueue, VK_NULL_HANDLE);
+        m_presentQueue =
+            std::exchange(other.m_presentQueue, VK_NULL_HANDLE);
 
         m_graphicsQueueFamilyIndex =
             std::exchange(
                 other.m_graphicsQueueFamilyIndex,
+                InvalidQueueFamily
+            );
+        m_presentQueueFamilyIndex =
+            std::exchange(
+                other.m_presentQueueFamilyIndex,
                 InvalidQueueFamily
             );
 
@@ -247,6 +256,18 @@ namespace Katz::Render
         if (desc.applicationName.empty() || desc.engineName.empty())
         {
             return fail("Vulkan application and engine names must not be empty.");
+        }
+
+        if (desc.createSurface &&
+            std::find(
+                desc.requiredInstanceExtensions.begin(),
+                desc.requiredInstanceExtensions.end(),
+                VK_KHR_SURFACE_EXTENSION_NAME
+            ) == desc.requiredInstanceExtensions.end())
+        {
+            return fail(
+                "Surface creation requires VK_KHR_surface in the instance extension list."
+            );
         }
 
         std::uint32_t loaderApiVersion = VK_API_VERSION_1_0;
@@ -345,6 +366,64 @@ namespace Katz::Render
                 VK_EXT_DEBUG_UTILS_EXTENSION_NAME
             );
 
+        std::vector<const char*> enabledInstanceExtensions;
+        enabledInstanceExtensions.reserve(
+            desc.requiredInstanceExtensions.size() + 1U
+        );
+
+        for (const std::string& extensionName :
+             desc.requiredInstanceExtensions)
+        {
+            if (extensionName.empty())
+            {
+                return fail("Required Vulkan instance extension name is empty.");
+            }
+
+            if (!HasExtension(availableExtensions, extensionName.c_str()))
+            {
+                return fail(
+                    "Required Vulkan instance extension is unavailable: " +
+                    extensionName
+                );
+            }
+
+            const bool alreadyAdded = std::any_of(
+                enabledInstanceExtensions.begin(),
+                enabledInstanceExtensions.end(),
+                [&extensionName](const char* enabledName)
+                {
+                    return std::strcmp(enabledName, extensionName.c_str()) == 0;
+                }
+            );
+
+            if (!alreadyAdded)
+            {
+                enabledInstanceExtensions.push_back(extensionName.c_str());
+            }
+        }
+
+        if (debugUtilsAvailable)
+        {
+            const bool alreadyAdded = std::any_of(
+                enabledInstanceExtensions.begin(),
+                enabledInstanceExtensions.end(),
+                [](const char* enabledName)
+                {
+                    return std::strcmp(
+                        enabledName,
+                        VK_EXT_DEBUG_UTILS_EXTENSION_NAME
+                    ) == 0;
+                }
+            );
+
+            if (!alreadyAdded)
+            {
+                enabledInstanceExtensions.push_back(
+                    VK_EXT_DEBUG_UTILS_EXTENSION_NAME
+                );
+            }
+        }
+
         VkApplicationInfo applicationInfo{};
         applicationInfo.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
         applicationInfo.pApplicationName = desc.applicationName.c_str();
@@ -355,10 +434,6 @@ namespace Katz::Render
 
         const char* enabledLayerNames[] = {
             ValidationLayerName
-        };
-
-        const char* enabledExtensionNames[] = {
-            VK_EXT_DEBUG_UTILS_EXTENSION_NAME
         };
 
         VkDebugUtilsMessengerCreateInfoEXT debugInfo =
@@ -372,9 +447,11 @@ namespace Katz::Render
         instanceInfo.ppEnabledLayerNames =
             m_validationEnabled ? enabledLayerNames : nullptr;
         instanceInfo.enabledExtensionCount =
-            debugUtilsAvailable ? 1U : 0U;
+            static_cast<std::uint32_t>(enabledInstanceExtensions.size());
         instanceInfo.ppEnabledExtensionNames =
-            debugUtilsAvailable ? enabledExtensionNames : nullptr;
+            enabledInstanceExtensions.empty()
+                ? nullptr
+                : enabledInstanceExtensions.data();
         instanceInfo.pNext = debugUtilsAvailable ? &debugInfo : nullptr;
 
         result = vkCreateInstance(&instanceInfo, nullptr, &m_instance);
@@ -409,6 +486,22 @@ namespace Katz::Render
                         VkError("vkCreateDebugUtilsMessengerEXT", result)
                     );
                 }
+            }
+        }
+
+        if (desc.createSurface)
+        {
+            result = desc.createSurface(m_instance, &m_surface);
+            if (result != VK_SUCCESS)
+            {
+                return fail(VkError("window-system surface creation", result));
+            }
+
+            if (m_surface == VK_NULL_HANDLE)
+            {
+                return fail(
+                    "Window-system surface creation returned a null surface."
+                );
             }
         }
 
@@ -454,6 +547,53 @@ namespace Katz::Render
                 continue;
             }
 
+            if (m_surface != VK_NULL_HANDLE)
+            {
+                std::uint32_t deviceExtensionCount = 0U;
+                result = vkEnumerateDeviceExtensionProperties(
+                    candidateDevice,
+                    nullptr,
+                    &deviceExtensionCount,
+                    nullptr
+                );
+
+                if (result != VK_SUCCESS)
+                {
+                    return fail(
+                        VkError("vkEnumerateDeviceExtensionProperties", result)
+                    );
+                }
+
+                std::vector<VkExtensionProperties> deviceExtensions(
+                    deviceExtensionCount
+                );
+
+                if (deviceExtensionCount > 0U)
+                {
+                    result = vkEnumerateDeviceExtensionProperties(
+                        candidateDevice,
+                        nullptr,
+                        &deviceExtensionCount,
+                        deviceExtensions.data()
+                    );
+
+                    if (result != VK_SUCCESS)
+                    {
+                        return fail(
+                            VkError("vkEnumerateDeviceExtensionProperties", result)
+                        );
+                    }
+                }
+
+                if (!HasExtension(
+                    deviceExtensions,
+                    VK_KHR_SWAPCHAIN_EXTENSION_NAME
+                ))
+                {
+                    continue;
+                }
+            }
+
             std::uint32_t queueFamilyCount = 0U;
             vkGetPhysicalDeviceQueueFamilyProperties(
                 candidateDevice,
@@ -475,6 +615,7 @@ namespace Katz::Render
             }
 
             std::uint32_t graphicsQueueFamily = InvalidQueueFamily;
+            std::uint32_t presentQueueFamily = InvalidQueueFamily;
 
             for (std::uint32_t index = 0U;
                  index < queueFamilyCount;
@@ -483,16 +624,57 @@ namespace Katz::Render
                 const VkQueueFamilyProperties& queueFamily =
                     queueFamilies[index];
 
-                if (queueFamily.queueCount > 0U &&
-                    (queueFamily.queueFlags &
-                     VK_QUEUE_GRAPHICS_BIT) != 0U)
+                if (queueFamily.queueCount == 0U)
+                {
+                    continue;
+                }
+
+                const bool supportsGraphics =
+                    (queueFamily.queueFlags & VK_QUEUE_GRAPHICS_BIT) != 0U;
+
+                VkBool32 supportsPresentation = VK_FALSE;
+
+                if (m_surface != VK_NULL_HANDLE)
+                {
+                    result = vkGetPhysicalDeviceSurfaceSupportKHR(
+                        candidateDevice,
+                        index,
+                        m_surface,
+                        &supportsPresentation
+                    );
+
+                    if (result != VK_SUCCESS)
+                    {
+                        return fail(
+                            VkError("vkGetPhysicalDeviceSurfaceSupportKHR", result)
+                        );
+                    }
+                }
+
+                if (supportsGraphics &&
+                    supportsPresentation == VK_TRUE)
                 {
                     graphicsQueueFamily = index;
+                    presentQueueFamily = index;
                     break;
+                }
+
+                if (supportsGraphics &&
+                    graphicsQueueFamily == InvalidQueueFamily)
+                {
+                    graphicsQueueFamily = index;
+                }
+
+                if (supportsPresentation == VK_TRUE &&
+                    presentQueueFamily == InvalidQueueFamily)
+                {
+                    presentQueueFamily = index;
                 }
             }
 
-            if (graphicsQueueFamily == InvalidQueueFamily)
+            if (graphicsQueueFamily == InvalidQueueFamily ||
+                (m_surface != VK_NULL_HANDLE &&
+                 presentQueueFamily == InvalidQueueFamily))
             {
                 continue;
             }
@@ -507,6 +689,7 @@ namespace Katz::Render
                 bestCandidate.physicalDevice = candidateDevice;
                 bestCandidate.properties = properties;
                 bestCandidate.graphicsQueueFamily = graphicsQueueFamily;
+                bestCandidate.presentQueueFamily = presentQueueFamily;
                 bestCandidate.score = score;
             }
         }
@@ -515,21 +698,39 @@ namespace Katz::Render
         {
             return fail(
                 "No physical device supports the requested Vulkan API "
-                "and a graphics queue."
+                "and the required graphics/presentation queues and extensions."
             );
         }
 
         m_physicalDevice = bestCandidate.physicalDevice;
         m_physicalDeviceProperties = bestCandidate.properties;
         m_graphicsQueueFamilyIndex = bestCandidate.graphicsQueueFamily;
+        m_presentQueueFamilyIndex = bestCandidate.presentQueueFamily;
 
         constexpr float queuePriority = 1.0F;
 
-        VkDeviceQueueCreateInfo queueInfo{};
-        queueInfo.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
-        queueInfo.queueFamilyIndex = m_graphicsQueueFamilyIndex;
-        queueInfo.queueCount = 1U;
-        queueInfo.pQueuePriorities = &queuePriority;
+        std::vector<VkDeviceQueueCreateInfo> queueInfos;
+        queueInfos.reserve(2U);
+
+        VkDeviceQueueCreateInfo graphicsQueueInfo{};
+        graphicsQueueInfo.sType =
+            VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
+        graphicsQueueInfo.queueFamilyIndex = m_graphicsQueueFamilyIndex;
+        graphicsQueueInfo.queueCount = 1U;
+        graphicsQueueInfo.pQueuePriorities = &queuePriority;
+        queueInfos.push_back(graphicsQueueInfo);
+
+        if (m_presentQueueFamilyIndex != InvalidQueueFamily &&
+            m_presentQueueFamilyIndex != m_graphicsQueueFamilyIndex)
+        {
+            VkDeviceQueueCreateInfo presentQueueInfo{};
+            presentQueueInfo.sType =
+                VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
+            presentQueueInfo.queueFamilyIndex = m_presentQueueFamilyIndex;
+            presentQueueInfo.queueCount = 1U;
+            presentQueueInfo.pQueuePriorities = &queuePriority;
+            queueInfos.push_back(presentQueueInfo);
+        }
 
         VkPhysicalDeviceFeatures supportedFeatures{};
         vkGetPhysicalDeviceFeatures(
@@ -543,9 +744,20 @@ namespace Katz::Render
 
         VkDeviceCreateInfo deviceInfo{};
         deviceInfo.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
-        deviceInfo.queueCreateInfoCount = 1U;
-        deviceInfo.pQueueCreateInfos = &queueInfo;
+        deviceInfo.queueCreateInfoCount =
+            static_cast<std::uint32_t>(queueInfos.size());
+        deviceInfo.pQueueCreateInfos = queueInfos.data();
         deviceInfo.pEnabledFeatures = &enabledFeatures;
+
+        const char* swapchainExtensionNames[] = {
+            VK_KHR_SWAPCHAIN_EXTENSION_NAME
+        };
+        deviceInfo.enabledExtensionCount =
+            m_surface != VK_NULL_HANDLE ? 1U : 0U;
+        deviceInfo.ppEnabledExtensionNames =
+            m_surface != VK_NULL_HANDLE
+                ? swapchainExtensionNames
+                : nullptr;
 
         result = vkCreateDevice(
             m_physicalDevice,
@@ -574,6 +786,21 @@ namespace Katz::Render
             return fail("Vulkan returned a null graphics queue.");
         }
 
+        if (m_surface != VK_NULL_HANDLE)
+        {
+            vkGetDeviceQueue(
+                m_device,
+                m_presentQueueFamilyIndex,
+                0U,
+                &m_presentQueue
+            );
+
+            if (m_presentQueue == VK_NULL_HANDLE)
+            {
+                return fail("Vulkan returned a null presentation queue.");
+            }
+        }
+
         return true;
     }
 
@@ -585,6 +812,13 @@ namespace Katz::Render
             (void)vkDeviceWaitIdle(m_device);
             vkDestroyDevice(m_device, nullptr);
             m_device = VK_NULL_HANDLE;
+        }
+
+        if (m_instance != VK_NULL_HANDLE &&
+            m_surface != VK_NULL_HANDLE)
+        {
+            vkDestroySurfaceKHR(m_instance, m_surface, nullptr);
+            m_surface = VK_NULL_HANDLE;
         }
 
         if (m_instance != VK_NULL_HANDLE &&
@@ -617,8 +851,10 @@ namespace Katz::Render
         }
 
         m_graphicsQueue = VK_NULL_HANDLE;
+        m_presentQueue = VK_NULL_HANDLE;
         m_physicalDevice = VK_NULL_HANDLE;
         m_graphicsQueueFamilyIndex = InvalidQueueFamily;
+        m_presentQueueFamilyIndex = InvalidQueueFamily;
         m_physicalDeviceProperties = {};
         m_validationEnabled = false;
         m_fillModeNonSolidEnabled = false;
@@ -630,7 +866,10 @@ namespace Katz::Render
             m_physicalDevice != VK_NULL_HANDLE &&
             m_device != VK_NULL_HANDLE &&
             m_graphicsQueue != VK_NULL_HANDLE &&
-            m_graphicsQueueFamilyIndex != InvalidQueueFamily;
+            m_graphicsQueueFamilyIndex != InvalidQueueFamily &&
+            (m_surface == VK_NULL_HANDLE ||
+             (m_presentQueue != VK_NULL_HANDLE &&
+              m_presentQueueFamilyIndex != InvalidQueueFamily));
     }
 
     bool VulkanContext::IsValidationEnabled() const noexcept
@@ -663,9 +902,30 @@ namespace Katz::Render
         return m_graphicsQueue;
     }
 
+    VkQueue VulkanContext::GetPresentQueue() const noexcept
+    {
+        return m_presentQueue;
+    }
+
+    VkSurfaceKHR VulkanContext::GetSurface() const noexcept
+    {
+        return m_surface;
+    }
+
+    bool VulkanContext::SupportsPresentation() const noexcept
+    {
+        return m_surface != VK_NULL_HANDLE &&
+            m_presentQueue != VK_NULL_HANDLE;
+    }
+
     std::uint32_t VulkanContext::GetGraphicsQueueFamilyIndex() const noexcept
     {
         return m_graphicsQueueFamilyIndex;
+    }
+
+    std::uint32_t VulkanContext::GetPresentQueueFamilyIndex() const noexcept
+    {
+        return m_presentQueueFamilyIndex;
     }
 
     const VkPhysicalDeviceProperties&
