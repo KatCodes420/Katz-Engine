@@ -165,6 +165,7 @@ if(KATZ_ENABLE_VULKAN)
         Engine/Render/src/VulkanSampler.cpp
         Engine/Render/src/VulkanDescriptor.cpp
         Engine/Render/src/VulkanPipelineLayout.cpp
+        Engine/Render/src/VulkanGraphicsPipeline.cpp
         Engine/Render/src/VulkanShaderModule.cpp
         Engine/Render/src/VulkanRenderPass.cpp
     )
@@ -507,6 +508,33 @@ if(KATZ_BUILD_TESTS)
         add_test(
             NAME Katz.Render.VulkanPipelineLayout
             COMMAND katz_vulkan_pipeline_layout_tests
+        )
+
+
+        add_executable(katz_vulkan_graphics_pipeline_tests
+            Tests/VulkanGraphicsPipelineTests.cpp
+        )
+
+        add_dependencies(
+            katz_vulkan_graphics_pipeline_tests
+            katz_vulkan_test_shaders
+        )
+
+        target_link_libraries(katz_vulkan_graphics_pipeline_tests
+            PRIVATE
+                Katz::Vulkan
+        )
+
+        target_compile_definitions(katz_vulkan_graphics_pipeline_tests
+            PRIVATE
+                KATZ_TEST_SHADER_DIR="${KATZ_VULKAN_TEST_SHADER_DIR}"
+        )
+
+        katz_enable_warnings(katz_vulkan_graphics_pipeline_tests)
+
+        add_test(
+            NAME Katz.Render.VulkanGraphicsPipeline
+            COMMAND katz_vulkan_graphics_pipeline_tests
         )
     endif()
 

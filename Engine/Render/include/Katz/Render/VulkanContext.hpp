@@ -50,6 +50,7 @@ namespace Katz::Render
 
         [[nodiscard]] bool IsInitialized() const noexcept;
         [[nodiscard]] bool IsValidationEnabled() const noexcept;
+        [[nodiscard]] bool IsFillModeNonSolidEnabled() const noexcept;
 
         [[nodiscard]] VkInstance GetInstance() const noexcept;
         [[nodiscard]] VkPhysicalDevice GetPhysicalDevice() const noexcept;
@@ -87,6 +88,7 @@ namespace Katz::Render
         VkPhysicalDeviceProperties m_physicalDeviceProperties{};
 
         bool m_validationEnabled{false};
+        bool m_fillModeNonSolidEnabled{false};
         std::mutex m_graphicsQueueMutex;
     };
 }

@@ -218,6 +218,8 @@ namespace Katz::Render
 
         m_validationEnabled =
             std::exchange(other.m_validationEnabled, false);
+        m_fillModeNonSolidEnabled =
+            std::exchange(other.m_fillModeNonSolidEnabled, false);
     }
 
     bool VulkanContext::Initialize(
@@ -529,7 +531,15 @@ namespace Katz::Render
         queueInfo.queueCount = 1U;
         queueInfo.pQueuePriorities = &queuePriority;
 
+        VkPhysicalDeviceFeatures supportedFeatures{};
+        vkGetPhysicalDeviceFeatures(
+            m_physicalDevice,
+            &supportedFeatures
+        );
+
         VkPhysicalDeviceFeatures enabledFeatures{};
+        enabledFeatures.fillModeNonSolid =
+            supportedFeatures.fillModeNonSolid;
 
         VkDeviceCreateInfo deviceInfo{};
         deviceInfo.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
@@ -548,6 +558,9 @@ namespace Katz::Render
         {
             return fail(VkError("vkCreateDevice", result));
         }
+
+        m_fillModeNonSolidEnabled =
+            enabledFeatures.fillModeNonSolid == VK_TRUE;
 
         vkGetDeviceQueue(
             m_device,
@@ -608,6 +621,7 @@ namespace Katz::Render
         m_graphicsQueueFamilyIndex = InvalidQueueFamily;
         m_physicalDeviceProperties = {};
         m_validationEnabled = false;
+        m_fillModeNonSolidEnabled = false;
     }
 
     bool VulkanContext::IsInitialized() const noexcept
@@ -622,6 +636,11 @@ namespace Katz::Render
     bool VulkanContext::IsValidationEnabled() const noexcept
     {
         return m_validationEnabled;
+    }
+
+    bool VulkanContext::IsFillModeNonSolidEnabled() const noexcept
+    {
+        return m_fillModeNonSolidEnabled;
     }
 
     VkInstance VulkanContext::GetInstance() const noexcept
