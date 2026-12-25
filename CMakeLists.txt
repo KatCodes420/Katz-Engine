@@ -112,6 +112,9 @@ katz_enable_warnings(katz_assets)
 add_library(katz_render
     Engine/Render/src/NullRenderDevice.cpp
     Engine/Render/src/Material.cpp
+    Engine/Render/src/Mesh.cpp
+    Engine/Render/src/Renderable.cpp
+    Engine/Render/src/RenderQueue.cpp
 )
 
 add_library(Katz::Render ALIAS katz_render)

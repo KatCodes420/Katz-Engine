@@ -136,6 +136,13 @@ namespace Katz::Render
         return true;
     }
 
+    bool Material::IsCompatibleWith(
+        const IRenderDevice& device
+    ) const noexcept
+    {
+        return m_device == &device;
+    }
+
     bool Material::Bind(std::string& error) const
     {
         error.clear();

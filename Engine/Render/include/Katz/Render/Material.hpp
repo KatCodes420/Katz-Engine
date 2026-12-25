@@ -31,6 +31,10 @@ namespace Katz::Render
         // Rechecks the device, pipeline, descriptor set handles and layouts.
         [[nodiscard]] bool IsValid() const;
 
+        [[nodiscard]] bool IsCompatibleWith(
+            const IRenderDevice& device
+        ) const noexcept;
+
         // Binds the graphics pipeline and descriptor sets in set-index order.
         // Must be called during an active render frame.
         [[nodiscard]] bool Bind(std::string& error) const;

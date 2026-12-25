@@ -1,11 +1,15 @@
 #include <Katz/Render/NullRenderDevice.hpp>
 #include <Katz/Render/Material.hpp>
+#include <Katz/Render/Mesh.hpp>
+#include <Katz/Render/Renderable.hpp>
+#include <Katz/Render/RenderQueue.hpp>
 
 #include <array>
 #include <cstddef>
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
+#include <limits>
 #include <string>
 #include <span>
 
@@ -41,6 +45,12 @@ int main()
     using Katz::Render::GraphicsPipelineDesc;
     using Katz::Render::Material;
     using Katz::Render::MaterialDesc;
+    using Katz::Render::Mesh;
+    using Katz::Render::MeshDesc;
+    using Katz::Render::Renderable;
+    using Katz::Render::RenderableDesc;
+    using Katz::Render::Transform3D;
+    using Katz::Render::RenderQueue;
     using Katz::Render::PrimitiveTopology;
     using Katz::Render::IndexType;
     using Katz::Render::RenderTargetDesc;
@@ -1799,6 +1809,312 @@ int main()
     ))
         return EXIT_FAILURE;
 
+    // Mesh creation and buffer-range validation.
+    MeshDesc indexedMeshDesc;
+    indexedMeshDesc.vertexBuffer = reused.handle;
+    indexedMeshDesc.vertexCount = 6U;
+    indexedMeshDesc.vertexStrideBytes = 20U;
+    indexedMeshDesc.indexBuffer = indexBuffer.handle;
+    indexedMeshDesc.indexCount = 6U;
+    indexedMeshDesc.indexType = IndexType::UInt16;
+
+    const auto indexedMesh =
+        Mesh::Create(device, indexedMeshDesc, error);
+
+    if (!Check(
+        indexedMesh.has_value() && indexedMesh->IsValid(),
+        "A valid indexed mesh should be created."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        indexedMesh->GetDesc().vertexBuffer == reused.handle &&
+        indexedMesh->GetDesc().indexBuffer == indexBuffer.handle &&
+        indexedMesh->GetDesc().vertexCount == 6U &&
+        indexedMesh->GetDesc().indexCount == 6U,
+        "Mesh descriptions should preserve their buffer configuration."
+    ))
+        return EXIT_FAILURE;
+
+    MeshDesc nonIndexedMeshDesc = indexedMeshDesc;
+    nonIndexedMeshDesc.indexBuffer.reset();
+    nonIndexedMeshDesc.indexBufferOffset = 0U;
+    nonIndexedMeshDesc.indexCount = 0U;
+
+    const auto nonIndexedMesh =
+        Mesh::Create(device, nonIndexedMeshDesc, error);
+
+    if (!Check(
+        nonIndexedMesh.has_value() && nonIndexedMesh->IsValid(),
+        "A valid non-indexed mesh should be created."
+    ))
+        return EXIT_FAILURE;
+
+    MeshDesc invalidMeshDesc = indexedMeshDesc;
+    invalidMeshDesc.vertexBuffer = {};
+
+    if (!Check(
+        !Mesh::Create(device, invalidMeshDesc, error).has_value(),
+        "Meshes with invalid vertex handles must be rejected."
+    ))
+        return EXIT_FAILURE;
+
+    invalidMeshDesc = indexedMeshDesc;
+    invalidMeshDesc.vertexBuffer = indexBuffer.handle;
+
+    if (!Check(
+        !Mesh::Create(device, invalidMeshDesc, error).has_value(),
+        "Index buffers must not be accepted as mesh vertex buffers."
+    ))
+        return EXIT_FAILURE;
+
+    invalidMeshDesc = indexedMeshDesc;
+    invalidMeshDesc.vertexStrideBytes = 0U;
+
+    if (!Check(
+        !Mesh::Create(device, invalidMeshDesc, error).has_value(),
+        "Meshes with zero vertex stride must be rejected."
+    ))
+        return EXIT_FAILURE;
+
+    invalidMeshDesc = indexedMeshDesc;
+    invalidMeshDesc.vertexCount = 0U;
+
+    if (!Check(
+        !Mesh::Create(device, invalidMeshDesc, error).has_value(),
+        "Meshes with zero vertices must be rejected."
+    ))
+        return EXIT_FAILURE;
+
+    invalidMeshDesc = indexedMeshDesc;
+    invalidMeshDesc.vertexCount = 7U;
+
+    if (!Check(
+        !Mesh::Create(device, invalidMeshDesc, error).has_value(),
+        "Meshes exceeding vertex buffer capacity must be rejected."
+    ))
+        return EXIT_FAILURE;
+
+    invalidMeshDesc = indexedMeshDesc;
+    invalidMeshDesc.vertexBufferOffset = 120U;
+    invalidMeshDesc.vertexCount = 1U;
+
+    if (!Check(
+        !Mesh::Create(device, invalidMeshDesc, error).has_value(),
+        "Meshes with insufficient vertex data after their offset must be rejected."
+    ))
+        return EXIT_FAILURE;
+
+    invalidMeshDesc = indexedMeshDesc;
+    invalidMeshDesc.indexBuffer = reused.handle;
+
+    if (!Check(
+        !Mesh::Create(device, invalidMeshDesc, error).has_value(),
+        "Vertex buffers must not be accepted as mesh index buffers."
+    ))
+        return EXIT_FAILURE;
+
+    invalidMeshDesc = indexedMeshDesc;
+    invalidMeshDesc.indexCount = 0U;
+
+    if (!Check(
+        !Mesh::Create(device, invalidMeshDesc, error).has_value(),
+        "Indexed meshes with zero indices must be rejected."
+    ))
+        return EXIT_FAILURE;
+
+    invalidMeshDesc = indexedMeshDesc;
+    invalidMeshDesc.indexCount = 17U;
+
+    if (!Check(
+        !Mesh::Create(device, invalidMeshDesc, error).has_value(),
+        "Meshes exceeding index buffer capacity must be rejected."
+    ))
+        return EXIT_FAILURE;
+
+    invalidMeshDesc = indexedMeshDesc;
+    invalidMeshDesc.indexBufferOffset = 1U;
+
+    if (!Check(
+        !Mesh::Create(device, invalidMeshDesc, error).has_value(),
+        "Misaligned mesh index buffer offsets must be rejected."
+    ))
+        return EXIT_FAILURE;
+
+    invalidMeshDesc = indexedMeshDesc;
+    invalidMeshDesc.indexType = static_cast<IndexType>(255U);
+
+    if (!Check(
+        !Mesh::Create(device, invalidMeshDesc, error).has_value(),
+        "Meshes with unsupported index types must be rejected."
+    ))
+        return EXIT_FAILURE;
+
+    invalidMeshDesc = nonIndexedMeshDesc;
+    invalidMeshDesc.indexCount = 1U;
+
+    if (!Check(
+        !Mesh::Create(device, invalidMeshDesc, error).has_value(),
+        "Non-indexed meshes must not specify an index count."
+    ))
+        return EXIT_FAILURE;
+
+    // Renderable creation, transform validation, and compatibility.
+    Transform3D initialTransform;
+    initialTransform.position = {1.0F, 2.0F, 3.0F};
+    initialTransform.rotationRadians = {0.0F, 0.5F, 0.0F};
+    initialTransform.scale = {1.0F, 1.0F, 1.0F};
+
+    RenderableDesc indexedRenderableDesc;
+    indexedRenderableDesc.mesh = *indexedMesh;
+    indexedRenderableDesc.material = *material;
+    indexedRenderableDesc.transform = initialTransform;
+
+    auto indexedRenderable =
+        Renderable::Create(device, indexedRenderableDesc, error);
+
+    if (!Check(
+        indexedRenderable.has_value() && indexedRenderable->IsValid(),
+        "A compatible indexed renderable should be created."
+    ))
+        return EXIT_FAILURE;
+
+    RenderableDesc nonIndexedRenderableDesc = indexedRenderableDesc;
+    nonIndexedRenderableDesc.mesh = *nonIndexedMesh;
+
+    const auto nonIndexedRenderable =
+        Renderable::Create(device, nonIndexedRenderableDesc, error);
+
+    if (!Check(
+        nonIndexedRenderable.has_value() && nonIndexedRenderable->IsValid(),
+        "A compatible non-indexed renderable should be created."
+    ))
+        return EXIT_FAILURE;
+
+    // Render queue creation, submission and validation.
+    RenderQueue renderQueue(device);
+
+    if (!Check(
+        renderQueue.IsEmpty() && renderQueue.Size() == 0U,
+        "A new render queue should be empty."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        renderQueue.Submit(*indexedRenderable, error) &&
+        renderQueue.Submit(*nonIndexedRenderable, error),
+        "Valid renderables should be submitted to the queue."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        renderQueue.Size() == 2U && !renderQueue.IsEmpty(),
+        "Render queue size should match its submitted renderables."
+    ))
+        return EXIT_FAILURE;
+
+    Renderable invalidRenderable;
+
+    if (!Check(
+        !renderQueue.Submit(invalidRenderable, error) &&
+        renderQueue.Size() == 2U,
+        "Invalid renderables must be rejected without changing the queue."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        indexedRenderable->GetDesc().transform.position.x == 1.0F &&
+        indexedRenderable->GetDesc().transform.position.y == 2.0F &&
+        indexedRenderable->GetDesc().transform.position.z == 3.0F &&
+        indexedRenderable->GetDesc().transform.rotationRadians.y == 0.5F &&
+        indexedRenderable->GetDesc().transform.scale.x == 1.0F,
+        "Renderable transform values should be preserved."
+    ))
+        return EXIT_FAILURE;
+
+    Transform3D updatedTransform = initialTransform;
+    updatedTransform.position.x = 4.0F;
+
+    if (!Check(
+        indexedRenderable->SetTransform(updatedTransform, error) &&
+        indexedRenderable->GetDesc().transform.position.x == 4.0F,
+        "Renderable transforms should be updateable."
+    ))
+        return EXIT_FAILURE;
+
+    Transform3D invalidTransform = updatedTransform;
+    invalidTransform.scale.y =
+        std::numeric_limits<float>::infinity();
+
+    if (!Check(
+        !indexedRenderable->SetTransform(invalidTransform, error) &&
+        indexedRenderable->GetDesc().transform.scale.y == 1.0F,
+        "Non-finite transforms must be rejected without changing stored state."
+    ))
+        return EXIT_FAILURE;
+
+    RenderableDesc invalidRenderableDesc = indexedRenderableDesc;
+    invalidRenderableDesc.transform.position.x =
+        std::numeric_limits<float>::quiet_NaN();
+
+    if (!Check(
+        !Renderable::Create(device, invalidRenderableDesc, error).has_value(),
+        "Renderable creation must reject non-finite transforms."
+    ))
+        return EXIT_FAILURE;
+
+    MeshDesc mismatchedStrideMeshDesc = indexedMeshDesc;
+    mismatchedStrideMeshDesc.vertexStrideBytes = 16U;
+
+    const auto mismatchedStrideMesh =
+        Mesh::Create(device, mismatchedStrideMeshDesc, error);
+
+    if (!Check(
+        mismatchedStrideMesh.has_value(),
+        "A mesh with a valid but different stride should be independently creatable."
+    ))
+        return EXIT_FAILURE;
+
+    invalidRenderableDesc = indexedRenderableDesc;
+    invalidRenderableDesc.mesh = *mismatchedStrideMesh;
+
+    if (!Check(
+        !Renderable::Create(device, invalidRenderableDesc, error).has_value(),
+        "Renderable creation must reject mesh and pipeline stride mismatches."
+    ))
+        return EXIT_FAILURE;
+
+    NullRenderDevice foreignDevice;
+    RenderDeviceDesc foreignDeviceDesc = deviceDesc;
+    foreignDeviceDesc.applicationName = "Katz Renderable Compatibility Tests";
+    std::string foreignDeviceError;
+
+    if (!Check(
+        foreignDevice.Initialize(foreignDeviceDesc, foreignDeviceError),
+        "A second render device should initialize for compatibility testing."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !Renderable::Create(
+            foreignDevice,
+            indexedRenderableDesc,
+            error
+        ).has_value(),
+        "Meshes and materials from another device must be rejected."
+    ))
+        return EXIT_FAILURE;
+
+    RenderQueue foreignQueue(foreignDevice);
+
+    if (!Check(
+        !foreignQueue.Submit(*indexedRenderable, error),
+        "A queue must reject renderables from another device."
+    ))
+        return EXIT_FAILURE;
+
+    foreignDevice.Shutdown();
+
     // Pipeline-owned shader snapshots must survive source destruction.
     if (!Check(
         device.DestroyShader(vertexPipelineShader.handle, error),
@@ -1852,6 +2168,25 @@ int main()
     if (!Check(
         !material->Bind(error),
         "Material binding outside a render frame must fail."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !indexedMesh->Draw(error),
+        "Mesh drawing outside a render frame must fail."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !indexedRenderable->Draw(error),
+        "Renderable drawing outside a render frame must fail."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !renderQueue.Execute(error) &&
+        renderQueue.Size() == 2U,
+        "Queue execution outside a frame must fail and preserve its entries."
     ))
         return EXIT_FAILURE;
 
@@ -2193,8 +2528,8 @@ int main()
         return EXIT_FAILURE;
 
     if (!Check(
-        device.Draw(3U, 1U, 0U, 0U, error),
-        "Valid non-indexed draw should succeed."
+        renderQueue.Execute(error),
+        "Render queue should draw all submitted renderables."
     ))
         return EXIT_FAILURE;
 
@@ -2240,8 +2575,16 @@ int main()
         return EXIT_FAILURE;
 
     if (!Check(
-        device.DrawIndexed(6U, 1U, 0U, 0, 0U, error),
-        "Valid indexed draw should succeed."
+        renderQueue.Size() == 2U,
+        "Successful execution should preserve queue entries until cleared."
+    ))
+        return EXIT_FAILURE;
+
+    renderQueue.Clear();
+
+    if (!Check(
+        renderQueue.IsEmpty() && renderQueue.Size() == 0U,
+        "Clearing the render queue should remove all submitted renderables."
     ))
         return EXIT_FAILURE;
 
@@ -2254,7 +2597,7 @@ int main()
     const auto firstFrameStats = device.GetLastFrameStats();
 
     if (!Check(
-        firstFrameStats.commandCount == 12U &&
+        firstFrameStats.commandCount == 19U &&
         firstFrameStats.drawCallCount == 2U &&
         firstFrameStats.indexedDrawCallCount == 1U &&
         firstFrameStats.clearCallCount == 2U,
@@ -2444,6 +2787,39 @@ int main()
     if (!Check(
         !material->IsValid(),
         "Materials must become invalid when their render device shuts down."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !indexedMesh->IsValid() &&
+        !nonIndexedMesh->IsValid(),
+        "Meshes must become invalid when their buffers are destroyed."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !indexedRenderable->IsValid() &&
+        !nonIndexedRenderable->IsValid(),
+        "Renderables must become invalid when their resources are destroyed."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !indexedRenderable->Draw(error),
+        "Invalid renderables must reject drawing after device shutdown."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !renderQueue.Submit(*indexedRenderable, error) &&
+        !renderQueue.Execute(error),
+        "Render queues must reject operations after device shutdown."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !indexedMesh->Draw(error),
+        "Invalid meshes must reject drawing after device shutdown."
     ))
         return EXIT_FAILURE;
 
