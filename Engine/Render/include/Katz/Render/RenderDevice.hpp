@@ -30,6 +30,24 @@ namespace Katz::Render
 
         [[nodiscard]] virtual std::uint64_t FrameIndex() const noexcept = 0;
 
+        [[nodiscard]] virtual ShaderCreateResult CreateShader(
+            const ShaderDesc& desc,
+            std::span<const std::byte> bytecode
+        ) = 0;
+
+        virtual bool DestroyShader(
+            ShaderHandle handle,
+            std::string& error
+        ) = 0;
+
+        [[nodiscard]] virtual bool IsShaderValid(
+            ShaderHandle handle
+        ) const noexcept = 0;
+
+        [[nodiscard]] virtual std::optional<ShaderDesc> GetShaderDesc(
+            ShaderHandle handle
+        ) const noexcept = 0;
+
         [[nodiscard]] virtual SamplerCreateResult CreateSampler(
             const SamplerDesc& desc
         ) = 0;

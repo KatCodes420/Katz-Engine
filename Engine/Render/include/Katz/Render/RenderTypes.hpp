@@ -43,6 +43,19 @@ namespace Katz::Render
         ClampToBorder
     };
 
+    enum class ShaderStage : std::uint8_t
+    {
+        Vertex,
+        Fragment,
+        Compute
+    };
+
+    enum class ShaderBinaryFormat : std::uint8_t
+    {
+        SPIRV,
+        DXIL
+    };
+
     struct BufferHandle final
     {
         static constexpr std::uint32_t InvalidIndex =
@@ -100,6 +113,25 @@ namespace Katz::Render
         ) = default;
     };
 
+    struct ShaderHandle final
+    {
+        static constexpr std::uint32_t InvalidIndex =
+            std::numeric_limits<std::uint32_t>::max();
+
+        std::uint32_t index{InvalidIndex};
+        std::uint32_t generation{0};
+
+        [[nodiscard]] bool IsValid() const noexcept
+        {
+            return index != InvalidIndex && generation != 0U;
+        }
+
+        friend bool operator==(
+            const ShaderHandle&,
+            const ShaderHandle&
+        ) = default;
+    };
+
     struct BufferDesc final
     {
         std::uint64_t sizeBytes{0};
@@ -122,6 +154,13 @@ namespace Katz::Render
         SamplerAddressMode addressV{SamplerAddressMode::Repeat};
     };
 
+    struct ShaderDesc final
+    {
+        ShaderStage stage{ShaderStage::Vertex};
+        ShaderBinaryFormat binaryFormat{ShaderBinaryFormat::SPIRV};
+        std::string entryPoint{"main"};
+    };
+
     struct RenderDeviceDesc final
     {
         std::string applicationName{"Katz Engine"};
@@ -141,6 +180,14 @@ namespace Katz::Render
 
         // Zero means no additional device-level sampler limit.
         std::uint32_t maximumSamplerCount{4096U};
+
+        // Zero means no additional per-shader binary size limit.
+        std::uint64_t maximumShaderBytes{
+            64ULL * 1024ULL * 1024ULL
+        };
+
+        // Zero means no additional device-level shader count limit.
+        std::uint32_t maximumShaderCount{1024U};
     };
 
     struct BufferCreateResult final
@@ -168,6 +215,18 @@ namespace Katz::Render
     struct SamplerCreateResult final
     {
         SamplerHandle handle{};
+        std::string error;
+
+        [[nodiscard]] bool Succeeded() const noexcept
+        {
+            return handle.IsValid();
+        }
+    };
+
+
+    struct ShaderCreateResult final
+    {
+        ShaderHandle handle{};
         std::string error;
 
         [[nodiscard]] bool Succeeded() const noexcept

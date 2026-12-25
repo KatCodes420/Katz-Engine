@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <iostream>
 #include <string>
+#include <span>
 
 namespace
 {
@@ -32,6 +33,9 @@ int main()
     using Katz::Render::SamplerAddressMode;
     using Katz::Render::SamplerDesc;
     using Katz::Render::SamplerFilter;
+    using Katz::Render::ShaderBinaryFormat;
+    using Katz::Render::ShaderDesc;
+    using Katz::Render::ShaderStage;
 
     NullRenderDevice device;
 
@@ -71,6 +75,22 @@ int main()
     samplerDesc.addressU = SamplerAddressMode::Repeat;
     samplerDesc.addressV = SamplerAddressMode::ClampToEdge;
 
+    ShaderDesc shaderDesc;
+    shaderDesc.stage = ShaderStage::Vertex;
+    shaderDesc.binaryFormat = ShaderBinaryFormat::SPIRV;
+    shaderDesc.entryPoint = "main";
+
+    std::array<std::byte, 16> shaderBytecode{
+        std::byte{0x03}, std::byte{0x02},
+        std::byte{0x23}, std::byte{0x07},
+        std::byte{0x00}, std::byte{0x00},
+        std::byte{0x01}, std::byte{0x00},
+        std::byte{0x00}, std::byte{0x00},
+        std::byte{0x00}, std::byte{0x00},
+        std::byte{0x01}, std::byte{0x00},
+        std::byte{0x00}, std::byte{0x00}
+    };
+
     if (!Check(
         !device.CreateTexture(textureDesc).Succeeded(),
         "Texture creation before initialization must fail."
@@ -80,6 +100,12 @@ int main()
     if (!Check(
         !device.CreateSampler(samplerDesc).Succeeded(),
         "Sampler creation before initialization must fail."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !device.CreateShader(shaderDesc, shaderBytecode).Succeeded(),
+        "Shader creation before initialization must fail."
     ))
         return EXIT_FAILURE;
 
@@ -96,6 +122,8 @@ int main()
     deviceDesc.maximumTextureBytes = 128U;
     deviceDesc.maximumTextureDimension2D = 64U;
     deviceDesc.maximumSamplerCount = 2U;
+    deviceDesc.maximumShaderBytes = 64U;
+    deviceDesc.maximumShaderCount = 2U;
 
     if (!Check(
         device.Initialize(deviceDesc, error),
@@ -502,6 +530,180 @@ int main()
     ))
         return EXIT_FAILURE;
 
+
+    // Shader validation and resource lifetime.
+    ShaderDesc invalidStageShader = shaderDesc;
+    invalidStageShader.stage = static_cast<ShaderStage>(255U);
+
+    if (!Check(
+        !device.CreateShader(invalidStageShader, shaderBytecode).Succeeded(),
+        "Unsupported shader stages must be rejected."
+    ))
+        return EXIT_FAILURE;
+
+    ShaderDesc invalidFormatShader = shaderDesc;
+    invalidFormatShader.binaryFormat =
+        static_cast<ShaderBinaryFormat>(255U);
+
+    if (!Check(
+        !device.CreateShader(invalidFormatShader, shaderBytecode).Succeeded(),
+        "Unsupported shader binary formats must be rejected."
+    ))
+        return EXIT_FAILURE;
+
+    ShaderDesc emptyEntryPointShader = shaderDesc;
+    emptyEntryPointShader.entryPoint.clear();
+
+    if (!Check(
+        !device.CreateShader(
+            emptyEntryPointShader,
+            shaderBytecode
+        ).Succeeded(),
+        "Empty shader entry points must be rejected."
+    ))
+        return EXIT_FAILURE;
+
+    const std::span<const std::byte> emptyShaderBytecode{};
+
+    if (!Check(
+        !device.CreateShader(shaderDesc, emptyShaderBytecode).Succeeded(),
+        "Empty shader binaries must be rejected."
+    ))
+        return EXIT_FAILURE;
+
+    std::array<std::byte, 3> misalignedSPIRV{};
+
+    if (!Check(
+        !device.CreateShader(shaderDesc, misalignedSPIRV).Succeeded(),
+        "SPIR-V bytecode not aligned to four-byte words must be rejected."
+    ))
+        return EXIT_FAILURE;
+
+    // 68 bytes is aligned to four bytes but exceeds the 64-byte limit.
+    std::array<std::byte, 68> oversizedShaderBytecode{};
+
+    if (!Check(
+        !device.CreateShader(shaderDesc, oversizedShaderBytecode).Succeeded(),
+        "Shaders exceeding the device byte limit must be rejected."
+    ))
+        return EXIT_FAILURE;
+
+    const auto createdShader =
+        device.CreateShader(shaderDesc, shaderBytecode);
+
+    if (!Check(
+        createdShader.Succeeded(),
+        "Valid vertex shader creation should succeed."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        device.IsShaderValid(createdShader.handle),
+        "New shader handle should be valid."
+    ))
+        return EXIT_FAILURE;
+
+    const auto storedShaderDescription =
+        device.GetShaderDesc(createdShader.handle);
+
+    if (!Check(
+        storedShaderDescription.has_value() &&
+        storedShaderDescription->stage == ShaderStage::Vertex &&
+        storedShaderDescription->binaryFormat ==
+            ShaderBinaryFormat::SPIRV &&
+        storedShaderDescription->entryPoint == "main",
+        "Created shader description should be preserved."
+    ))
+        return EXIT_FAILURE;
+
+    ShaderDesc fragmentShaderDesc;
+    fragmentShaderDesc.stage = ShaderStage::Fragment;
+    fragmentShaderDesc.binaryFormat = ShaderBinaryFormat::DXIL;
+    fragmentShaderDesc.entryPoint = "PSMain";
+
+    const auto secondShader =
+        device.CreateShader(fragmentShaderDesc, shaderBytecode);
+
+    if (!Check(
+        secondShader.Succeeded(),
+        "Valid fragment DXIL shader creation should succeed."
+    ))
+        return EXIT_FAILURE;
+
+    const auto storedFragmentDescription =
+        device.GetShaderDesc(secondShader.handle);
+
+    if (!Check(
+        storedFragmentDescription.has_value() &&
+        storedFragmentDescription->stage == ShaderStage::Fragment &&
+        storedFragmentDescription->binaryFormat ==
+            ShaderBinaryFormat::DXIL &&
+        storedFragmentDescription->entryPoint == "PSMain",
+        "Fragment shader description should be preserved."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !device.CreateShader(shaderDesc, shaderBytecode).Succeeded(),
+        "Shader creation beyond the device count limit must fail."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        device.DestroyShader(createdShader.handle, error),
+        "Destroying a valid shader should succeed."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !device.IsShaderValid(createdShader.handle),
+        "Destroyed shader handle must become invalid."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !device.GetShaderDesc(createdShader.handle).has_value(),
+        "Destroyed shader description must not be accessible."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !device.DestroyShader(createdShader.handle, error),
+        "Destroying a stale shader handle must fail."
+    ))
+        return EXIT_FAILURE;
+
+    // Reuse the released slot for a compute shader.
+    ShaderDesc computeShaderDesc = shaderDesc;
+    computeShaderDesc.stage = ShaderStage::Compute;
+
+    const auto reusedShader =
+        device.CreateShader(computeShaderDesc, shaderBytecode);
+
+    if (!Check(
+        reusedShader.Succeeded(),
+        "Shader slot should be reusable after destruction."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        reusedShader.handle.index == createdShader.handle.index &&
+        reusedShader.handle.generation !=
+            createdShader.handle.generation,
+        "Reused shader slots must have a different generation."
+    ))
+        return EXIT_FAILURE;
+
+    const auto storedComputeDescription =
+        device.GetShaderDesc(reusedShader.handle);
+
+    if (!Check(
+        storedComputeDescription.has_value() &&
+        storedComputeDescription->stage == ShaderStage::Compute,
+        "Compute shader stage should be preserved."
+    ))
+        return EXIT_FAILURE;
+
     // Shutdown invalidates outstanding handles.
     device.Shutdown();
 
@@ -531,6 +733,13 @@ int main()
         return EXIT_FAILURE;
 
     if (!Check(
+        !device.IsShaderValid(reusedShader.handle) &&
+        !device.IsShaderValid(secondShader.handle),
+        "Shutdown must invalidate outstanding shader handles."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
         !device.CreateTexture(textureDesc).Succeeded(),
         "Texture creation after shutdown must fail."
     ))
@@ -539,6 +748,12 @@ int main()
     if (!Check(
         !device.CreateSampler(samplerDesc).Succeeded(),
         "Sampler creation after shutdown must fail."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !device.CreateShader(shaderDesc, shaderBytecode).Succeeded(),
+        "Shader creation after shutdown must fail."
     ))
         return EXIT_FAILURE;
 
@@ -562,7 +777,10 @@ int main()
         !device.IsTextureValid(reusedTexture.handle) &&
         !device.IsSamplerValid(createdSampler.handle) &&
         !device.IsSamplerValid(secondSampler.handle) &&
-        !device.IsSamplerValid(reusedSampler.handle),
+        !device.IsSamplerValid(reusedSampler.handle) &&
+        !device.IsShaderValid(createdShader.handle) &&
+        !device.IsShaderValid(secondShader.handle) &&
+        !device.IsShaderValid(reusedShader.handle),
         "Handles from previous device sessions must remain invalid."
     ))
         return EXIT_FAILURE;
@@ -584,6 +802,16 @@ int main()
         textureAfterRestart.Succeeded() &&
         textureAfterRestart.handle != reusedTexture.handle,
         "New device session should generate fresh texture handles."
+    ))
+        return EXIT_FAILURE;
+
+    const auto shaderAfterRestart =
+        device.CreateShader(shaderDesc, shaderBytecode);
+
+    if (!Check(
+        shaderAfterRestart.Succeeded() &&
+        shaderAfterRestart.handle != reusedShader.handle,
+        "New device session should generate fresh shader handles."
     ))
         return EXIT_FAILURE;
 

@@ -33,6 +33,24 @@ namespace Katz::Render
 
         [[nodiscard]] std::uint64_t FrameIndex() const noexcept override;
 
+        [[nodiscard]] ShaderCreateResult CreateShader(
+            const ShaderDesc& desc,
+            std::span<const std::byte> bytecode
+        ) override;
+
+        bool DestroyShader(
+            ShaderHandle handle,
+            std::string& error
+        ) override;
+
+        [[nodiscard]] bool IsShaderValid(
+            ShaderHandle handle
+        ) const noexcept override;
+
+        [[nodiscard]] std::optional<ShaderDesc> GetShaderDesc(
+            ShaderHandle handle
+        ) const noexcept override;
+
         [[nodiscard]] SamplerCreateResult CreateSampler(
             const SamplerDesc& desc
         ) override;
@@ -100,6 +118,14 @@ namespace Katz::Render
         ) const noexcept override;
 
     private:
+        struct ShaderSlot final
+        {
+            std::uint32_t generation{1};
+            bool active{false};
+            ShaderDesc desc{};
+            std::vector<std::byte> bytecode;
+        };
+
         struct BufferSlot final
         {
             std::uint32_t generation{1};
@@ -127,6 +153,12 @@ namespace Katz::Render
             std::uint32_t generation
         ) noexcept;
 
+        void ReleaseShaderSlot(std::uint32_t index);
+
+        [[nodiscard]] bool IsShaderHandleValid(
+            ShaderHandle handle
+        ) const noexcept;
+
         void ReleaseBufferSlot(std::uint32_t index);
 
         [[nodiscard]] bool IsHandleValid(
@@ -144,6 +176,9 @@ namespace Katz::Render
         ) const noexcept;
 
         void ReleaseSamplerSlot(std::uint32_t index);
+
+        std::vector<ShaderSlot> m_shaders;
+        std::vector<std::uint32_t> m_freeShaderSlots;
 
         RenderDeviceDesc m_desc{};
 

@@ -10,6 +10,33 @@ namespace Katz::Render
 {
     namespace
     {
+        bool IsValidShaderStage(ShaderStage stage) noexcept
+        {
+            switch (stage)
+            {
+                case ShaderStage::Vertex:
+                case ShaderStage::Fragment:
+                case ShaderStage::Compute:
+                    return true;
+            }
+
+            return false;
+        }
+
+        bool IsValidShaderBinaryFormat(
+            ShaderBinaryFormat format
+        ) noexcept
+        {
+            switch (format)
+            {
+                case ShaderBinaryFormat::SPIRV:
+                case ShaderBinaryFormat::DXIL:
+                    return true;
+            }
+
+            return false;
+        }
+
         bool IsValidSamplerFilter(SamplerFilter filter) noexcept
         {
             switch (filter)
@@ -147,6 +174,18 @@ namespace Katz::Render
             }
         }
 
+        for (std::size_t index = 0;
+             index < m_shaders.size();
+             ++index)
+        {
+            if (m_shaders[index].active)
+            {
+                ReleaseShaderSlot(
+                    static_cast<std::uint32_t>(index)
+                );
+            }
+        }
+
         m_initialized = false;
         m_frameIndex = 0U;
     }
@@ -207,6 +246,22 @@ namespace Katz::Render
     std::uint64_t NullRenderDevice::FrameIndex() const noexcept
     {
         return m_frameIndex;
+    }
+
+    bool NullRenderDevice::IsShaderHandleValid(
+        ShaderHandle handle
+    ) const noexcept
+    {
+        if (!handle.IsValid() ||
+            handle.index >= m_shaders.size())
+        {
+            return false;
+        }
+
+        const ShaderSlot& slot = m_shaders[handle.index];
+
+        return slot.active &&
+               slot.generation == handle.generation;
     }
 
     bool NullRenderDevice::IsHandleValid(
@@ -444,6 +499,172 @@ namespace Katz::Render
         return m_buffers[handle.index].desc;
     }
 
+
+
+    ShaderCreateResult NullRenderDevice::CreateShader(
+        const ShaderDesc& desc,
+        std::span<const std::byte> bytecode
+    )
+    {
+        if (!m_initialized)
+        {
+            return {{}, "Render device is not initialized."};
+        }
+
+        if (!IsValidShaderStage(desc.stage))
+        {
+            return {{}, "Unsupported shader stage."};
+        }
+
+        if (!IsValidShaderBinaryFormat(desc.binaryFormat))
+        {
+            return {{}, "Unsupported shader binary format."};
+        }
+
+        if (desc.entryPoint.empty())
+        {
+            return {{}, "Shader entry point cannot be empty."};
+        }
+
+        if (bytecode.empty())
+        {
+            return {{}, "Shader bytecode cannot be empty."};
+        }
+
+        if (desc.binaryFormat == ShaderBinaryFormat::SPIRV &&
+            bytecode.size() % sizeof(std::uint32_t) != 0U)
+        {
+            return {
+                {},
+                "SPIR-V bytecode size must be a multiple of four bytes."
+            };
+        }
+
+        if (m_desc.maximumShaderBytes != 0U &&
+            bytecode.size() > m_desc.maximumShaderBytes)
+        {
+            return {{}, "Shader exceeds the configured binary size limit."};
+        }
+
+        try
+        {
+            std::vector<std::byte> storage(
+                bytecode.begin(),
+                bytecode.end()
+            );
+
+            ShaderDesc storedDescription = desc;
+
+            std::uint32_t index = ShaderHandle::InvalidIndex;
+
+            if (!m_freeShaderSlots.empty())
+            {
+                index = m_freeShaderSlots.back();
+                m_freeShaderSlots.pop_back();
+            }
+            else
+            {
+                if (m_desc.maximumShaderCount != 0U &&
+                    m_shaders.size() >=
+                        static_cast<std::size_t>(
+                            m_desc.maximumShaderCount
+                        ))
+                {
+                    return {{}, "Configured shader capacity exhausted."};
+                }
+
+                if (m_shaders.size() >=
+                    static_cast<std::size_t>(
+                        ShaderHandle::InvalidIndex
+                    ))
+                {
+                    return {{}, "Render shader handle capacity exhausted."};
+                }
+
+                index = static_cast<std::uint32_t>(m_shaders.size());
+                m_shaders.emplace_back();
+            }
+
+            ShaderSlot& slot = m_shaders[index];
+
+            slot.desc = std::move(storedDescription);
+            slot.bytecode = std::move(storage);
+            slot.active = true;
+
+            return {
+                ShaderHandle{index, slot.generation},
+                {}
+            };
+        }
+        catch (const std::exception& exception)
+        {
+            return {
+                {},
+                std::string("Shader creation failed: ") + exception.what()
+            };
+        }
+    }
+
+    void NullRenderDevice::ReleaseShaderSlot(std::uint32_t index)
+    {
+        ShaderSlot& slot = m_shaders[index];
+
+        if (!slot.active)
+        {
+            return;
+        }
+
+        slot.active = false;
+        slot.bytecode.clear();
+        slot.desc = {};
+
+        slot.generation = NextGeneration(slot.generation);
+
+        m_freeShaderSlots.push_back(index);
+    }
+
+    bool NullRenderDevice::DestroyShader(
+        ShaderHandle handle,
+        std::string& error
+    )
+    {
+        error.clear();
+
+        if (!m_initialized)
+        {
+            error = "Render device is not initialized.";
+            return false;
+        }
+
+        if (!IsShaderHandleValid(handle))
+        {
+            error = "Invalid or stale render shader handle.";
+            return false;
+        }
+
+        ReleaseShaderSlot(handle.index);
+
+        return true;
+    }
+
+    bool NullRenderDevice::IsShaderValid(
+        ShaderHandle handle
+    ) const noexcept
+    {
+        return m_initialized && IsShaderHandleValid(handle);
+    }
+
+    std::optional<ShaderDesc> NullRenderDevice::GetShaderDesc(
+        ShaderHandle handle
+    ) const noexcept
+    {
+        if (!m_initialized || !IsShaderHandleValid(handle))
+        {
+            return std::nullopt;
+        }
+
+        return m_shaders[handle.index].desc;
+    }
 
     SamplerCreateResult NullRenderDevice::CreateSampler(
         const SamplerDesc& desc
