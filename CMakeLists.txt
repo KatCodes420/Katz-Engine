@@ -169,6 +169,7 @@ if(KATZ_ENABLE_VULKAN)
         Engine/Render/src/VulkanPipelineLayout.cpp
         Engine/Render/src/VulkanGraphicsPipeline.cpp
         Engine/Render/src/VulkanShaderModule.cpp
+        Engine/Render/src/VulkanShaderRegistry.cpp
         Engine/Render/src/VulkanRenderPass.cpp
     )
 
@@ -503,6 +504,33 @@ if(KATZ_BUILD_TESTS)
                 "${KATZ_VULKAN_VERTEX_SPIRV}"
                 "${KATZ_VULKAN_FRAGMENT_SPIRV}"
                 "${KATZ_VULKAN_INDEXED_VERTEX_SPIRV}"
+        )
+
+
+        add_executable(katz_vulkan_shader_registry_tests
+            Tests/VulkanShaderRegistryTests.cpp
+        )
+
+        add_dependencies(
+            katz_vulkan_shader_registry_tests
+            katz_vulkan_test_shaders
+        )
+
+        target_link_libraries(katz_vulkan_shader_registry_tests
+            PRIVATE
+                Katz::Vulkan
+        )
+
+        target_compile_definitions(katz_vulkan_shader_registry_tests
+            PRIVATE
+                KATZ_TEST_SHADER_DIR="${KATZ_VULKAN_TEST_SHADER_DIR}"
+        )
+
+        katz_enable_warnings(katz_vulkan_shader_registry_tests)
+
+        add_test(
+            NAME Katz.Render.VulkanShaderRegistry
+            COMMAND katz_vulkan_shader_registry_tests
         )
 
         add_executable(katz_vulkan_renderpass_tests

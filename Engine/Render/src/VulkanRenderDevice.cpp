@@ -95,6 +95,17 @@ namespace Katz::Render
             return false;
         }
 
+        if (!m_shaders.Initialize(
+            m_context,
+            desc.maximumShaderBytes,
+            desc.maximumShaderCount,
+            error
+        ))
+        {
+            Shutdown();
+            return false;
+        }
+
         m_desc = desc;
         m_frameIndex = 0U;
         m_recordingStats = {};
@@ -123,6 +134,7 @@ namespace Katz::Render
         m_commandBuffers.clear();
 
         m_frameFence.Shutdown();
+        m_shaders.Shutdown();
         m_buffers.Shutdown();
         m_context.Shutdown();
 
@@ -139,7 +151,8 @@ namespace Katz::Render
             m_context.IsInitialized() &&
             m_commandPool.IsInitialized() &&
             m_frameFence.IsInitialized() &&
-            m_buffers.IsInitialized();
+            m_buffers.IsInitialized() &&
+            m_shaders.IsInitialized();
     }
 
     RenderBackend VulkanRenderDevice::GetBackend() const noexcept
@@ -719,24 +732,52 @@ namespace Katz::Render
         return Unsupported(error, "BindGraphicsPipeline");
     }
 
-    ShaderCreateResult VulkanRenderDevice::CreateShader(const ShaderDesc&, std::span<const std::byte>)
+    ShaderCreateResult VulkanRenderDevice::CreateShader(
+        const ShaderDesc& desc,
+        std::span<const std::byte> bytecode
+    )
     {
-        return UnsupportedCreate<ShaderCreateResult>("CreateShader");
+        if (!IsInitialized())
+        {
+            return {{}, "Cannot create a shader before Vulkan device initialization."};
+        }
+
+        return m_shaders.CreateShader(desc, bytecode);
     }
 
-    bool VulkanRenderDevice::DestroyShader(ShaderHandle, std::string& error)
+    bool VulkanRenderDevice::DestroyShader(
+        ShaderHandle handle,
+        std::string& error
+    )
     {
-        return Unsupported(error, "DestroyShader");
+        error.clear();
+
+        if (!IsInitialized())
+        {
+            error = "Cannot destroy a shader before Vulkan device initialization.";
+            return false;
+        }
+
+        return m_shaders.DestroyShader(handle, error);
     }
 
-    bool VulkanRenderDevice::IsShaderValid(ShaderHandle) const noexcept
+    bool VulkanRenderDevice::IsShaderValid(
+        ShaderHandle handle
+    ) const noexcept
     {
-        return false;
+        return IsInitialized() && m_shaders.IsShaderValid(handle);
     }
 
-    std::optional<ShaderDesc> VulkanRenderDevice::GetShaderDesc(ShaderHandle) const noexcept
+    std::optional<ShaderDesc> VulkanRenderDevice::GetShaderDesc(
+        ShaderHandle handle
+    ) const noexcept
     {
-        return std::nullopt;
+        if (!IsInitialized())
+        {
+            return std::nullopt;
+        }
+
+        return m_shaders.GetShaderDesc(handle);
     }
 
     SamplerCreateResult VulkanRenderDevice::CreateSampler(const SamplerDesc&)

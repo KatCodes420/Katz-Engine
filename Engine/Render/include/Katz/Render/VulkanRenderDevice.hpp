@@ -3,6 +3,7 @@
 #include <Katz/Render/RenderDevice.hpp>
 #include <Katz/Render/VulkanCommand.hpp>
 #include <Katz/Render/VulkanBufferRegistry.hpp>
+#include <Katz/Render/VulkanShaderRegistry.hpp>
 #include <Katz/Render/VulkanContext.hpp>
 
 #include <cstdint>
@@ -303,6 +304,7 @@ namespace Katz::Render
         std::vector<VkCommandBuffer> m_commandBuffers;
         VulkanFence m_frameFence;
         VulkanBufferRegistry m_buffers;
+        VulkanShaderRegistry m_shaders;
 
         RenderDeviceDesc m_desc{};
 
