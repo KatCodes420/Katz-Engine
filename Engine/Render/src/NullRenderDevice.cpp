@@ -1,6 +1,7 @@
 #include <Katz/Render/NullRenderDevice.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <exception>
 #include <limits>
 #include <stdexcept>
@@ -108,6 +109,7 @@ namespace Katz::Render
 
                 case TextureFormat::RGBA8_UNorm:
                 case TextureFormat::BGRA8_UNorm:
+                case TextureFormat::Depth32_Float:
                     return 4U;
             }
 
@@ -183,6 +185,18 @@ namespace Katz::Render
             if (m_buffers[index].active)
             {
                 ReleaseBufferSlot(
+                    static_cast<std::uint32_t>(index)
+                );
+            }
+        }
+
+        for (std::size_t index = 0;
+             index < m_renderTargets.size();
+             ++index)
+        {
+            if (m_renderTargets[index].active)
+            {
+                ReleaseRenderTargetSlot(
                     static_cast<std::uint32_t>(index)
                 );
             }
@@ -324,6 +338,12 @@ namespace Katz::Render
     void NullRenderDevice::ResetCommandState() noexcept
     {
         m_boundGraphicsPipeline = {};
+        m_boundRenderTarget = {};
+
+        m_viewport = {};
+        m_scissor = {};
+        m_hasViewport = false;
+        m_hasScissor = false;
 
         m_boundVertexBuffer = {};
         m_boundVertexBufferOffset = 0U;
@@ -574,6 +594,13 @@ namespace Katz::Render
             return false;
         }
 
+        if (!IsRenderTargetHandleValid(m_boundRenderTarget) ||
+            !m_hasViewport || !m_hasScissor)
+        {
+            error = "Draw requires a bound render target, viewport and scissor.";
+            return false;
+        }
+
         if (!IsHandleValid(m_boundVertexBuffer))
         {
             error = "Draw requires a valid bound vertex buffer.";
@@ -658,6 +685,13 @@ namespace Katz::Render
         if (!IsGraphicsPipelineHandleValid(m_boundGraphicsPipeline))
         {
             error = "Indexed draw requires a valid bound graphics pipeline.";
+            return false;
+        }
+
+        if (!IsRenderTargetHandleValid(m_boundRenderTarget) ||
+            !m_hasViewport || !m_hasScissor)
+        {
+            error = "Indexed draw requires a bound render target, viewport and scissor.";
             return false;
         }
 
@@ -770,6 +804,23 @@ namespace Katz::Render
         ++m_recordingStats.indexedDrawCallCount;
 
         return true;
+    }
+
+    bool NullRenderDevice::IsRenderTargetHandleValid(
+        RenderTargetHandle handle
+    ) const noexcept
+    {
+        if (!handle.IsValid() ||
+            handle.index >= m_renderTargets.size())
+        {
+            return false;
+        }
+
+        const RenderTargetSlot& slot =
+            m_renderTargets[handle.index];
+
+        return slot.active &&
+               slot.generation == handle.generation;
     }
 
     bool NullRenderDevice::IsGraphicsPipelineHandleValid(
@@ -1042,6 +1093,533 @@ namespace Katz::Render
 
 
 
+
+
+    RenderTargetCreateResult NullRenderDevice::CreateRenderTarget(
+        const RenderTargetDesc& desc
+    )
+    {
+        if (!m_initialized)
+        {
+            return {{}, "Render device is not initialized."};
+        }
+
+        if (!IsTextureHandleValid(desc.colorAttachment))
+        {
+            return {{}, "Render target requires a valid color attachment."};
+        }
+
+        const TextureDesc& colorDesc =
+            m_textures[desc.colorAttachment.index].desc;
+
+        if (colorDesc.format == TextureFormat::Depth32_Float)
+        {
+            return {
+                {},
+                "Color attachment must use a color texture format."
+            };
+        }
+
+        if (desc.depthAttachment.IsValid())
+        {
+            if (!IsTextureHandleValid(desc.depthAttachment))
+            {
+                return {
+                    {},
+                    "Render target depth attachment handle is invalid."
+                };
+            }
+
+            const TextureDesc& depthDesc =
+                m_textures[desc.depthAttachment.index].desc;
+
+            if (depthDesc.format != TextureFormat::Depth32_Float)
+            {
+                return {
+                    {},
+                    "Depth attachment must use Depth32_Float format."
+                };
+            }
+
+            if (depthDesc.width != colorDesc.width ||
+                depthDesc.height != colorDesc.height)
+            {
+                return {
+                    {},
+                    "Color and depth attachments must have matching dimensions."
+                };
+            }
+        }
+        else if (desc.depthAttachment != TextureHandle{})
+        {
+            return {
+                {},
+                "Render target depth attachment handle is malformed."
+            };
+        }
+
+        try
+        {
+            std::uint32_t index = RenderTargetHandle::InvalidIndex;
+
+            if (!m_freeRenderTargetSlots.empty())
+            {
+                index = m_freeRenderTargetSlots.back();
+                m_freeRenderTargetSlots.pop_back();
+            }
+            else
+            {
+                if (m_desc.maximumRenderTargetCount != 0U &&
+                    m_renderTargets.size() >=
+                        static_cast<std::size_t>(
+                            m_desc.maximumRenderTargetCount
+                        ))
+                {
+                    return {
+                        {},
+                        "Configured render target capacity exhausted."
+                    };
+                }
+
+                if (m_renderTargets.size() >=
+                    static_cast<std::size_t>(
+                        RenderTargetHandle::InvalidIndex
+                    ))
+                {
+                    return {
+                        {},
+                        "Render target handle capacity exhausted."
+                    };
+                }
+
+                index = static_cast<std::uint32_t>(
+                    m_renderTargets.size()
+                );
+
+                m_renderTargets.emplace_back();
+            }
+
+            RenderTargetSlot& slot = m_renderTargets[index];
+            slot.desc = desc;
+            slot.active = true;
+
+            return {
+                RenderTargetHandle{index, slot.generation},
+                {}
+            };
+        }
+        catch (const std::exception& exception)
+        {
+            return {
+                {},
+                std::string("Render target creation failed: ") +
+                    exception.what()
+            };
+        }
+    }
+
+    void NullRenderDevice::ReleaseRenderTargetSlot(
+        std::uint32_t index
+    )
+    {
+        RenderTargetSlot& slot = m_renderTargets[index];
+
+        if (!slot.active)
+        {
+            return;
+        }
+
+        slot.active = false;
+        slot.desc = {};
+        slot.generation = NextGeneration(slot.generation);
+
+        m_freeRenderTargetSlots.push_back(index);
+    }
+
+    bool NullRenderDevice::DestroyRenderTarget(
+        RenderTargetHandle handle,
+        std::string& error
+    )
+    {
+        error.clear();
+
+        if (!m_initialized)
+        {
+            error = "Render device is not initialized.";
+            return false;
+        }
+
+        if (!IsRenderTargetHandleValid(handle))
+        {
+            error = "Invalid or stale render target handle.";
+            return false;
+        }
+
+        if (m_frameActive && m_boundRenderTarget == handle)
+        {
+            error = "Cannot destroy the render target while it is bound.";
+            return false;
+        }
+
+        ReleaseRenderTargetSlot(handle.index);
+        return true;
+    }
+
+    bool NullRenderDevice::IsRenderTargetValid(
+        RenderTargetHandle handle
+    ) const noexcept
+    {
+        return m_initialized && IsRenderTargetHandleValid(handle);
+    }
+
+    std::optional<RenderTargetDesc>
+    NullRenderDevice::GetRenderTargetDesc(
+        RenderTargetHandle handle
+    ) const noexcept
+    {
+        if (!m_initialized ||
+            !IsRenderTargetHandleValid(handle))
+        {
+            return std::nullopt;
+        }
+
+        return m_renderTargets[handle.index].desc;
+    }
+
+    bool NullRenderDevice::BindRenderTarget(
+        RenderTargetHandle handle,
+        std::string& error
+    )
+    {
+        error.clear();
+
+        if (!m_initialized)
+        {
+            error = "Render device is not initialized.";
+            return false;
+        }
+
+        if (!m_frameActive)
+        {
+            error = "Render target binding requires an active frame.";
+            return false;
+        }
+
+        if (!IsRenderTargetHandleValid(handle))
+        {
+            error = "Invalid or stale render target handle.";
+            return false;
+        }
+
+        const RenderTargetDesc& desc =
+            m_renderTargets[handle.index].desc;
+
+        if (!IsTextureHandleValid(desc.colorAttachment))
+        {
+            error = "Render target color attachment is no longer valid.";
+            return false;
+        }
+
+        const TextureDesc& colorDesc =
+            m_textures[desc.colorAttachment.index].desc;
+
+        if (desc.depthAttachment.IsValid() &&
+            !IsTextureHandleValid(desc.depthAttachment))
+        {
+            error = "Render target depth attachment is no longer valid.";
+            return false;
+        }
+
+        RecordedCommand command;
+        command.type = RecordedCommandType::BindRenderTarget;
+        command.renderTarget = handle;
+
+        if (!RecordCommand(command, error))
+        {
+            return false;
+        }
+
+        m_boundRenderTarget = handle;
+
+        // A newly bound target starts with full-size viewport and scissor.
+        m_viewport = RenderViewport{
+            0.0F,
+            0.0F,
+            static_cast<float>(colorDesc.width),
+            static_cast<float>(colorDesc.height),
+            0.0F,
+            1.0F
+        };
+
+        m_scissor = ScissorRect{
+            0,
+            0,
+            colorDesc.width,
+            colorDesc.height
+        };
+
+        m_hasViewport = true;
+        m_hasScissor = true;
+
+        return true;
+    }
+
+    bool NullRenderDevice::SetViewport(
+        const RenderViewport& viewport,
+        std::string& error
+    )
+    {
+        error.clear();
+
+        if (!m_initialized)
+        {
+            error = "Render device is not initialized.";
+            return false;
+        }
+
+        if (!m_frameActive)
+        {
+            error = "Viewport changes require an active frame.";
+            return false;
+        }
+
+        if (!IsRenderTargetHandleValid(m_boundRenderTarget))
+        {
+            error = "Viewport changes require a bound render target.";
+            return false;
+        }
+
+        if (!std::isfinite(viewport.x) ||
+            !std::isfinite(viewport.y) ||
+            !std::isfinite(viewport.width) ||
+            !std::isfinite(viewport.height) ||
+            !std::isfinite(viewport.minDepth) ||
+            !std::isfinite(viewport.maxDepth))
+        {
+            error = "Viewport values must be finite.";
+            return false;
+        }
+
+        if (viewport.x < 0.0F ||
+            viewport.y < 0.0F ||
+            viewport.width <= 0.0F ||
+            viewport.height <= 0.0F ||
+            viewport.minDepth < 0.0F ||
+            viewport.maxDepth > 1.0F ||
+            viewport.minDepth > viewport.maxDepth)
+        {
+            error = "Viewport dimensions or depth range are invalid.";
+            return false;
+        }
+
+        const RenderTargetDesc& targetDesc =
+            m_renderTargets[m_boundRenderTarget.index].desc;
+
+        const TextureDesc& colorDesc =
+            m_textures[targetDesc.colorAttachment.index].desc;
+
+        const double right =
+            static_cast<double>(viewport.x) + viewport.width;
+
+        const double bottom =
+            static_cast<double>(viewport.y) + viewport.height;
+
+        if (right > colorDesc.width || bottom > colorDesc.height)
+        {
+            error = "Viewport exceeds render target dimensions.";
+            return false;
+        }
+
+        RecordedCommand command;
+        command.type = RecordedCommandType::SetViewport;
+        command.viewport = viewport;
+
+        if (!RecordCommand(command, error))
+        {
+            return false;
+        }
+
+        m_viewport = viewport;
+        m_hasViewport = true;
+
+        return true;
+    }
+
+    bool NullRenderDevice::SetScissor(
+        const ScissorRect& scissor,
+        std::string& error
+    )
+    {
+        error.clear();
+
+        if (!m_initialized)
+        {
+            error = "Render device is not initialized.";
+            return false;
+        }
+
+        if (!m_frameActive)
+        {
+            error = "Scissor changes require an active frame.";
+            return false;
+        }
+
+        if (!IsRenderTargetHandleValid(m_boundRenderTarget))
+        {
+            error = "Scissor changes require a bound render target.";
+            return false;
+        }
+
+        if (scissor.x < 0 || scissor.y < 0 ||
+            scissor.width == 0U || scissor.height == 0U)
+        {
+            error = "Scissor rectangle dimensions or origin are invalid.";
+            return false;
+        }
+
+        const RenderTargetDesc& targetDesc =
+            m_renderTargets[m_boundRenderTarget.index].desc;
+
+        const TextureDesc& colorDesc =
+            m_textures[targetDesc.colorAttachment.index].desc;
+
+        const std::uint64_t right =
+            static_cast<std::uint64_t>(scissor.x) + scissor.width;
+
+        const std::uint64_t bottom =
+            static_cast<std::uint64_t>(scissor.y) + scissor.height;
+
+        if (right > colorDesc.width || bottom > colorDesc.height)
+        {
+            error = "Scissor rectangle exceeds render target dimensions.";
+            return false;
+        }
+
+        RecordedCommand command;
+        command.type = RecordedCommandType::SetScissor;
+        command.scissor = scissor;
+
+        if (!RecordCommand(command, error))
+        {
+            return false;
+        }
+
+        m_scissor = scissor;
+        m_hasScissor = true;
+
+        return true;
+    }
+
+    bool NullRenderDevice::ClearColor(
+        const ClearColorValue& color,
+        std::string& error
+    )
+    {
+        error.clear();
+
+        if (!m_initialized)
+        {
+            error = "Render device is not initialized.";
+            return false;
+        }
+
+        if (!m_frameActive ||
+            !IsRenderTargetHandleValid(m_boundRenderTarget))
+        {
+            error = "Color clear requires an active frame and bound render target.";
+            return false;
+        }
+
+        if (!std::isfinite(color.r) ||
+            !std::isfinite(color.g) ||
+            !std::isfinite(color.b) ||
+            !std::isfinite(color.a) ||
+            color.r < 0.0F || color.r > 1.0F ||
+            color.g < 0.0F || color.g > 1.0F ||
+            color.b < 0.0F || color.b > 1.0F ||
+            color.a < 0.0F || color.a > 1.0F)
+        {
+            error = "Color clear values must be finite and within [0, 1].";
+            return false;
+        }
+
+        if (m_recordingStats.clearCallCount ==
+            std::numeric_limits<std::uint64_t>::max())
+        {
+            error = "Clear call counter exhausted.";
+            return false;
+        }
+
+        RecordedCommand command;
+        command.type = RecordedCommandType::ClearColor;
+        command.renderTarget = m_boundRenderTarget;
+        command.clearColor = color;
+
+        if (!RecordCommand(command, error))
+        {
+            return false;
+        }
+
+        ++m_recordingStats.clearCallCount;
+        return true;
+    }
+
+    bool NullRenderDevice::ClearDepth(
+        float depth,
+        std::string& error
+    )
+    {
+        error.clear();
+
+        if (!m_initialized)
+        {
+            error = "Render device is not initialized.";
+            return false;
+        }
+
+        if (!m_frameActive ||
+            !IsRenderTargetHandleValid(m_boundRenderTarget))
+        {
+            error = "Depth clear requires an active frame and bound render target.";
+            return false;
+        }
+
+        const RenderTargetDesc& desc =
+            m_renderTargets[m_boundRenderTarget.index].desc;
+
+        if (!desc.depthAttachment.IsValid() ||
+            !IsTextureHandleValid(desc.depthAttachment))
+        {
+            error = "Bound render target has no valid depth attachment.";
+            return false;
+        }
+
+        if (!std::isfinite(depth) || depth < 0.0F || depth > 1.0F)
+        {
+            error = "Depth clear value must be finite and within [0, 1].";
+            return false;
+        }
+
+        if (m_recordingStats.clearCallCount ==
+            std::numeric_limits<std::uint64_t>::max())
+        {
+            error = "Clear call counter exhausted.";
+            return false;
+        }
+
+        RecordedCommand command;
+        command.type = RecordedCommandType::ClearDepth;
+        command.renderTarget = m_boundRenderTarget;
+        command.clearDepth = depth;
+
+        if (!RecordCommand(command, error))
+        {
+            return false;
+        }
+
+        ++m_recordingStats.clearCallCount;
+        return true;
+    }
 
     GraphicsPipelineCreateResult
     NullRenderDevice::CreateGraphicsPipeline(
@@ -1727,6 +2305,21 @@ namespace Katz::Render
         {
             error = "Invalid or stale render texture handle.";
             return false;
+        }
+
+        for (const RenderTargetSlot& target : m_renderTargets)
+        {
+            if (!target.active)
+            {
+                continue;
+            }
+
+            if (target.desc.colorAttachment == handle ||
+                target.desc.depthAttachment == handle)
+            {
+                error = "Cannot destroy a texture while it is attached to a render target.";
+                return false;
+            }
         }
 
         ReleaseTextureSlot(handle.index);

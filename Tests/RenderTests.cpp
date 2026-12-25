@@ -39,6 +39,7 @@ int main()
     using Katz::Render::GraphicsPipelineDesc;
     using Katz::Render::PrimitiveTopology;
     using Katz::Render::IndexType;
+    using Katz::Render::RenderTargetDesc;
 
     NullRenderDevice device;
 
@@ -84,6 +85,7 @@ int main()
     shaderDesc.entryPoint = "main";
 
     GraphicsPipelineDesc pipelineDesc;
+    RenderTargetDesc renderTargetDesc;
 
     std::array<std::byte, 16> shaderBytecode{
         std::byte{0x03}, std::byte{0x02},
@@ -121,6 +123,12 @@ int main()
         return EXIT_FAILURE;
 
     if (!Check(
+        !device.CreateRenderTarget(renderTargetDesc).Succeeded(),
+        "Render target creation before initialization must fail."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
         !device.BeginFrame(error),
         "Frame creation before initialization must fail."
     ))
@@ -136,6 +144,7 @@ int main()
     deviceDesc.maximumShaderBytes = 64U;
     deviceDesc.maximumShaderCount = 3U;
     deviceDesc.maximumGraphicsPipelineCount = 2U;
+    deviceDesc.maximumRenderTargetCount = 2U;
 
     if (!Check(
         device.Initialize(deviceDesc, error),
@@ -438,6 +447,168 @@ int main()
     ))
         return EXIT_FAILURE;
 
+
+
+    // Render target attachment validation and resource lifetime.
+    TextureDesc depthTextureDesc = textureDesc;
+    depthTextureDesc.format = TextureFormat::Depth32_Float;
+
+    const auto depthTexture =
+        device.CreateTexture(depthTextureDesc);
+
+    if (!Check(
+        depthTexture.Succeeded(),
+        "Depth32 render-target texture creation should succeed."
+    ))
+        return EXIT_FAILURE;
+
+    TextureDesc mismatchedDepthDesc = depthTextureDesc;
+    mismatchedDepthDesc.width = 2U;
+    mismatchedDepthDesc.height = 2U;
+
+    const auto mismatchedDepthTexture =
+        device.CreateTexture(mismatchedDepthDesc);
+
+    if (!Check(
+        mismatchedDepthTexture.Succeeded(),
+        "Mismatched depth texture setup should succeed."
+    ))
+        return EXIT_FAILURE;
+
+    RenderTargetDesc invalidColorTarget;
+    invalidColorTarget.colorAttachment = depthTexture.handle;
+
+    if (!Check(
+        !device.CreateRenderTarget(invalidColorTarget).Succeeded(),
+        "Depth formats must be rejected as color attachments."
+    ))
+        return EXIT_FAILURE;
+
+    RenderTargetDesc invalidDepthFormatTarget;
+    invalidDepthFormatTarget.colorAttachment = reusedTexture.handle;
+    invalidDepthFormatTarget.depthAttachment = reusedTexture.handle;
+
+    if (!Check(
+        !device.CreateRenderTarget(invalidDepthFormatTarget).Succeeded(),
+        "Color formats must be rejected as depth attachments."
+    ))
+        return EXIT_FAILURE;
+
+    RenderTargetDesc mismatchedTarget;
+    mismatchedTarget.colorAttachment = reusedTexture.handle;
+    mismatchedTarget.depthAttachment = mismatchedDepthTexture.handle;
+
+    if (!Check(
+        !device.CreateRenderTarget(mismatchedTarget).Succeeded(),
+        "Mismatched attachment dimensions must be rejected."
+    ))
+        return EXIT_FAILURE;
+
+    RenderTargetDesc invalidAttachmentTarget;
+
+    if (!Check(
+        !device.CreateRenderTarget(invalidAttachmentTarget).Succeeded(),
+        "Render targets with invalid color handles must be rejected."
+    ))
+        return EXIT_FAILURE;
+
+    // Create a target with color and depth attachments.
+    renderTargetDesc.colorAttachment = reusedTexture.handle;
+    renderTargetDesc.depthAttachment = depthTexture.handle;
+
+    const auto createdRenderTarget =
+        device.CreateRenderTarget(renderTargetDesc);
+
+    if (!Check(
+        createdRenderTarget.Succeeded() &&
+        device.IsRenderTargetValid(createdRenderTarget.handle),
+        "Valid color and depth render target creation should succeed."
+    ))
+        return EXIT_FAILURE;
+
+    const auto storedRenderTargetDesc =
+        device.GetRenderTargetDesc(createdRenderTarget.handle);
+
+    if (!Check(
+        storedRenderTargetDesc.has_value() &&
+        storedRenderTargetDesc->colorAttachment == reusedTexture.handle &&
+        storedRenderTargetDesc->depthAttachment == depthTexture.handle,
+        "Render target attachment descriptions should be preserved."
+    ))
+        return EXIT_FAILURE;
+
+    // Color-only render targets are supported too.
+    RenderTargetDesc colorOnlyTargetDesc;
+    colorOnlyTargetDesc.colorAttachment = reusedTexture.handle;
+
+    const auto colorOnlyTarget =
+        device.CreateRenderTarget(colorOnlyTargetDesc);
+
+    if (!Check(
+        colorOnlyTarget.Succeeded(),
+        "Color-only render target creation should succeed."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !device.CreateRenderTarget(colorOnlyTargetDesc).Succeeded(),
+        "Render target creation beyond the device limit must fail."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        device.DestroyRenderTarget(createdRenderTarget.handle, error),
+        "Destroying an unbound render target should succeed."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !device.IsRenderTargetValid(createdRenderTarget.handle),
+        "Destroyed render target handle must become invalid."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !device.DestroyRenderTarget(createdRenderTarget.handle, error),
+        "Destroying a stale render target must fail."
+    ))
+        return EXIT_FAILURE;
+
+    const auto reusedRenderTarget =
+        device.CreateRenderTarget(renderTargetDesc);
+
+    if (!Check(
+        reusedRenderTarget.Succeeded(),
+        "Render target slot should be reusable after destruction."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        reusedRenderTarget.handle.index ==
+            createdRenderTarget.handle.index &&
+        reusedRenderTarget.handle.generation !=
+            createdRenderTarget.handle.generation,
+        "Reused render target slots must have a different generation."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !device.DestroyTexture(reusedTexture.handle, error),
+        "Attached color textures must not be destroyable."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !device.DestroyTexture(depthTexture.handle, error),
+        "Attached depth textures must not be destroyable."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        device.DestroyTexture(mismatchedDepthTexture.handle, error),
+        "Unattached depth textures should remain destroyable."
+    ))
+        return EXIT_FAILURE;
 
     // Sampler description validation and resource lifetime.
     SamplerDesc invalidFilterSampler = samplerDesc;
@@ -920,6 +1091,48 @@ int main()
     ))
         return EXIT_FAILURE;
 
+    const Katz::Render::RenderViewport validViewport{
+        0.0F, 0.0F, 4.0F, 4.0F, 0.0F, 1.0F
+    };
+
+    const Katz::Render::ScissorRect validScissor{
+        0, 0, 4U, 4U
+    };
+
+    const Katz::Render::ClearColorValue validClearColor{
+        0.1F, 0.2F, 0.3F, 1.0F
+    };
+
+    if (!Check(
+        !device.BindRenderTarget(reusedRenderTarget.handle, error),
+        "Render target binding outside a frame must fail."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !device.SetViewport(validViewport, error),
+        "Viewport changes outside a frame must fail."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !device.SetScissor(validScissor, error),
+        "Scissor changes outside a frame must fail."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !device.ClearColor(validClearColor, error),
+        "Color clears outside a frame must fail."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !device.ClearDepth(1.0F, error),
+        "Depth clears outside a frame must fail."
+    ))
+        return EXIT_FAILURE;
+
     if (!Check(
         device.BeginFrame(error),
         "Command recording frame should begin successfully."
@@ -954,6 +1167,129 @@ int main()
     if (!Check(
         device.BindVertexBuffer(reused.handle, 0U, error),
         "Valid vertex buffer binding should succeed."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !device.Draw(3U, 1U, 0U, 0U, error),
+        "Draw without a bound render target must fail."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        device.BindRenderTarget(reusedRenderTarget.handle, error),
+        "Valid render target binding should succeed."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !device.BindRenderTarget({}, error),
+        "Invalid render target handles must be rejected."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !device.DestroyRenderTarget(reusedRenderTarget.handle, error),
+        "A render target bound during a frame must not be destroyable."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !device.SetViewport(
+            Katz::Render::RenderViewport{
+                0.0F, 0.0F, 0.0F, 4.0F, 0.0F, 1.0F
+            },
+            error
+        ),
+        "Zero-width viewports must be rejected."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !device.SetViewport(
+            Katz::Render::RenderViewport{
+                3.0F, 0.0F, 2.0F, 1.0F, 0.0F, 1.0F
+            },
+            error
+        ),
+        "Viewports extending beyond the render target must be rejected."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !device.SetViewport(
+            Katz::Render::RenderViewport{
+                0.0F, 0.0F, 4.0F, 4.0F, 0.8F, 0.2F
+            },
+            error
+        ),
+        "Invalid viewport depth ranges must be rejected."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        device.SetViewport(validViewport, error),
+        "A valid viewport should be accepted."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !device.SetScissor(
+            Katz::Render::ScissorRect{0, 0, 0U, 4U},
+            error
+        ),
+        "Zero-width scissor rectangles must be rejected."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !device.SetScissor(
+            Katz::Render::ScissorRect{-1, 0, 1U, 1U},
+            error
+        ),
+        "Negative scissor origins must be rejected."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !device.SetScissor(
+            Katz::Render::ScissorRect{3, 0, 2U, 1U},
+            error
+        ),
+        "Scissor rectangles extending beyond the target must be rejected."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        device.SetScissor(validScissor, error),
+        "A valid scissor rectangle should be accepted."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !device.ClearColor(
+            Katz::Render::ClearColorValue{1.1F, 0.0F, 0.0F, 1.0F},
+            error
+        ),
+        "Out-of-range clear color components must be rejected."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        device.ClearColor(validClearColor, error),
+        "A valid color clear should succeed."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !device.ClearDepth(1.1F, error),
+        "Out-of-range depth clear values must be rejected."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        device.ClearDepth(1.0F, error),
+        "A valid depth clear should succeed."
     ))
         return EXIT_FAILURE;
 
@@ -1046,9 +1382,10 @@ int main()
     const auto firstFrameStats = device.GetLastFrameStats();
 
     if (!Check(
-        firstFrameStats.commandCount == 5U &&
+        firstFrameStats.commandCount == 10U &&
         firstFrameStats.drawCallCount == 2U &&
-        firstFrameStats.indexedDrawCallCount == 1U,
+        firstFrameStats.indexedDrawCallCount == 1U &&
+        firstFrameStats.clearCallCount == 2U,
         "Submitted frame statistics should count bindings and draw calls."
     ))
         return EXIT_FAILURE;
@@ -1085,6 +1422,18 @@ int main()
         return EXIT_FAILURE;
 
     if (!Check(
+        device.BindRenderTarget(colorOnlyTarget.handle, error),
+        "Color-only render target binding in the second frame should succeed."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !device.ClearDepth(1.0F, error),
+        "Depth clears must fail for color-only render targets."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
         device.BindIndexBuffer(
             indexBuffer.handle,
             0U,
@@ -1110,9 +1459,10 @@ int main()
     const auto secondFrameStats = device.GetLastFrameStats();
 
     if (!Check(
-        secondFrameStats.commandCount == 4U &&
+        secondFrameStats.commandCount == 5U &&
         secondFrameStats.drawCallCount == 1U &&
-        secondFrameStats.indexedDrawCallCount == 1U,
+        secondFrameStats.indexedDrawCallCount == 1U &&
+        secondFrameStats.clearCallCount == 0U,
         "Second frame statistics should be independent of the first frame."
     ))
         return EXIT_FAILURE;
@@ -1135,7 +1485,8 @@ int main()
     if (!Check(
         emptyFrameStats.commandCount == 0U &&
         emptyFrameStats.drawCallCount == 0U &&
-        emptyFrameStats.indexedDrawCallCount == 0U,
+        emptyFrameStats.indexedDrawCallCount == 0U &&
+        emptyFrameStats.clearCallCount == 0U,
         "Empty frame statistics should all be zero."
     ))
         return EXIT_FAILURE;
@@ -1154,7 +1505,8 @@ int main()
     if (!Check(
         shutdownStats.commandCount == 0U &&
         shutdownStats.drawCallCount == 0U &&
-        shutdownStats.indexedDrawCallCount == 0U,
+        shutdownStats.indexedDrawCallCount == 0U &&
+        shutdownStats.clearCallCount == 0U,
         "Shutdown should clear render frame statistics."
     ))
         return EXIT_FAILURE;
@@ -1162,6 +1514,13 @@ int main()
     if (!Check(
         !device.IsBufferValid(reused.handle),
         "Shutdown must invalidate outstanding buffer handles."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !device.IsRenderTargetValid(reusedRenderTarget.handle) &&
+        !device.IsRenderTargetValid(colorOnlyTarget.handle),
+        "Shutdown must invalidate outstanding render target handles."
     ))
         return EXIT_FAILURE;
 

@@ -35,6 +35,49 @@ namespace Katz::Render
 
         [[nodiscard]] RenderFrameStats GetLastFrameStats() const noexcept override;
 
+        [[nodiscard]] RenderTargetCreateResult CreateRenderTarget(
+            const RenderTargetDesc& desc
+        ) override;
+
+        bool DestroyRenderTarget(
+            RenderTargetHandle handle,
+            std::string& error
+        ) override;
+
+        [[nodiscard]] bool IsRenderTargetValid(
+            RenderTargetHandle handle
+        ) const noexcept override;
+
+        [[nodiscard]] std::optional<RenderTargetDesc>
+        GetRenderTargetDesc(
+            RenderTargetHandle handle
+        ) const noexcept override;
+
+        bool BindRenderTarget(
+            RenderTargetHandle handle,
+            std::string& error
+        ) override;
+
+        bool SetViewport(
+            const RenderViewport& viewport,
+            std::string& error
+        ) override;
+
+        bool SetScissor(
+            const ScissorRect& scissor,
+            std::string& error
+        ) override;
+
+        bool ClearColor(
+            const ClearColorValue& color,
+            std::string& error
+        ) override;
+
+        bool ClearDepth(
+            float depth,
+            std::string& error
+        ) override;
+
         [[nodiscard]] GraphicsPipelineCreateResult
         CreateGraphicsPipeline(
             const GraphicsPipelineDesc& desc
@@ -177,6 +220,11 @@ namespace Katz::Render
         enum class RecordedCommandType : std::uint8_t
         {
             BindGraphicsPipeline,
+            BindRenderTarget,
+            SetViewport,
+            SetScissor,
+            ClearColor,
+            ClearDepth,
             BindVertexBuffer,
             BindIndexBuffer,
             Draw,
@@ -188,6 +236,7 @@ namespace Katz::Render
             RecordedCommandType type{RecordedCommandType::Draw};
 
             GraphicsPipelineHandle pipeline{};
+            RenderTargetHandle renderTarget{};
             BufferHandle buffer{};
 
             BufferHandle vertexBuffer{};
@@ -204,6 +253,18 @@ namespace Katz::Render
             std::uint32_t firstInstance{0};
 
             std::int32_t vertexOffset{0};
+
+            RenderViewport viewport{};
+            ScissorRect scissor{};
+            ClearColorValue clearColor{};
+            float clearDepth{1.0F};
+        };
+
+        struct RenderTargetSlot final
+        {
+            std::uint32_t generation{1};
+            bool active{false};
+            RenderTargetDesc desc{};
         };
 
         struct GraphicsPipelineSlot final
@@ -262,6 +323,12 @@ namespace Katz::Render
             std::uint32_t generation
         ) noexcept;
 
+        void ReleaseRenderTargetSlot(std::uint32_t index);
+
+        [[nodiscard]] bool IsRenderTargetHandleValid(
+            RenderTargetHandle handle
+        ) const noexcept;
+
         void ReleaseGraphicsPipelineSlot(std::uint32_t index);
 
         [[nodiscard]] bool IsGraphicsPipelineHandleValid(
@@ -292,6 +359,9 @@ namespace Katz::Render
 
         void ReleaseSamplerSlot(std::uint32_t index);
 
+        std::vector<RenderTargetSlot> m_renderTargets;
+        std::vector<std::uint32_t> m_freeRenderTargetSlots;
+
         std::vector<GraphicsPipelineSlot> m_graphicsPipelines;
         std::vector<std::uint32_t> m_freeGraphicsPipelineSlots;
 
@@ -316,6 +386,14 @@ namespace Katz::Render
 
         // Current frame recording state.
         GraphicsPipelineHandle m_boundGraphicsPipeline{};
+        RenderTargetHandle m_boundRenderTarget{};
+
+        RenderViewport m_viewport{};
+        ScissorRect m_scissor{};
+
+        bool m_hasViewport{false};
+        bool m_hasScissor{false};
+
         BufferHandle m_boundVertexBuffer{};
         std::uint64_t m_boundVertexBufferOffset{0};
 

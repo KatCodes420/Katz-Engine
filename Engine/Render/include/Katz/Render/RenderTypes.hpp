@@ -32,7 +32,8 @@ namespace Katz::Render
         R8_UNorm,
         RG8_UNorm,
         RGBA8_UNorm,
-        BGRA8_UNorm
+        BGRA8_UNorm,
+        Depth32_Float
     };
 
     enum class SamplerFilter : std::uint8_t
@@ -166,6 +167,25 @@ namespace Katz::Render
         ) = default;
     };
 
+    struct RenderTargetHandle final
+    {
+        static constexpr std::uint32_t InvalidIndex =
+            std::numeric_limits<std::uint32_t>::max();
+
+        std::uint32_t index{InvalidIndex};
+        std::uint32_t generation{0};
+
+        [[nodiscard]] bool IsValid() const noexcept
+        {
+            return index != InvalidIndex && generation != 0U;
+        }
+
+        friend bool operator==(
+            const RenderTargetHandle&,
+            const RenderTargetHandle&
+        ) = default;
+    };
+
     struct BufferDesc final
     {
         std::uint64_t sizeBytes{0};
@@ -202,11 +222,44 @@ namespace Katz::Render
         PrimitiveTopology topology{PrimitiveTopology::TriangleList};
     };
 
+    struct RenderTargetDesc final
+    {
+        TextureHandle colorAttachment{};
+        TextureHandle depthAttachment{};
+    };
+
+    struct RenderViewport final
+    {
+        float x{0.0F};
+        float y{0.0F};
+        float width{1.0F};
+        float height{1.0F};
+        float minDepth{0.0F};
+        float maxDepth{1.0F};
+    };
+
+    struct ScissorRect final
+    {
+        std::int32_t x{0};
+        std::int32_t y{0};
+        std::uint32_t width{1U};
+        std::uint32_t height{1U};
+    };
+
+    struct ClearColorValue final
+    {
+        float r{0.0F};
+        float g{0.0F};
+        float b{0.0F};
+        float a{1.0F};
+    };
+
     struct RenderFrameStats final
     {
         std::uint64_t commandCount{0};
         std::uint64_t drawCallCount{0};
         std::uint64_t indexedDrawCallCount{0};
+        std::uint64_t clearCallCount{0};
     };
 
     struct RenderDeviceDesc final
@@ -239,6 +292,9 @@ namespace Katz::Render
 
         // Zero means no additional device-level graphics pipeline limit.
         std::uint32_t maximumGraphicsPipelineCount{1024U};
+
+        // Zero means no additional device-level render target limit.
+        std::uint32_t maximumRenderTargetCount{1024U};
     };
 
     struct BufferCreateResult final
@@ -290,6 +346,18 @@ namespace Katz::Render
     struct GraphicsPipelineCreateResult final
     {
         GraphicsPipelineHandle handle{};
+        std::string error;
+
+        [[nodiscard]] bool Succeeded() const noexcept
+        {
+            return handle.IsValid();
+        }
+    };
+
+
+    struct RenderTargetCreateResult final
+    {
+        RenderTargetHandle handle{};
         std::string error;
 
         [[nodiscard]] bool Succeeded() const noexcept

@@ -32,6 +32,49 @@ namespace Katz::Render
 
         [[nodiscard]] virtual RenderFrameStats GetLastFrameStats() const noexcept = 0;
 
+        [[nodiscard]] virtual RenderTargetCreateResult CreateRenderTarget(
+            const RenderTargetDesc& desc
+        ) = 0;
+
+        virtual bool DestroyRenderTarget(
+            RenderTargetHandle handle,
+            std::string& error
+        ) = 0;
+
+        [[nodiscard]] virtual bool IsRenderTargetValid(
+            RenderTargetHandle handle
+        ) const noexcept = 0;
+
+        [[nodiscard]] virtual std::optional<RenderTargetDesc>
+        GetRenderTargetDesc(
+            RenderTargetHandle handle
+        ) const noexcept = 0;
+
+        virtual bool BindRenderTarget(
+            RenderTargetHandle handle,
+            std::string& error
+        ) = 0;
+
+        virtual bool SetViewport(
+            const RenderViewport& viewport,
+            std::string& error
+        ) = 0;
+
+        virtual bool SetScissor(
+            const ScissorRect& scissor,
+            std::string& error
+        ) = 0;
+
+        virtual bool ClearColor(
+            const ClearColorValue& color,
+            std::string& error
+        ) = 0;
+
+        virtual bool ClearDepth(
+            float depth,
+            std::string& error
+        ) = 0;
+
         [[nodiscard]] virtual GraphicsPipelineCreateResult
         CreateGraphicsPipeline(
             const GraphicsPipelineDesc& desc
