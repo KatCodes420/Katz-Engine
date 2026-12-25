@@ -17,44 +17,44 @@ This roadmap describes the intended development direction of Katz Engine. Items 
 
 ## Phase 0 — Project infrastructure
 
-- [ ] Establish repository structure.
+- [x] Establish repository structure.
 - [ ] Add the intended Apache License 2.0 license text.
 - [ ] Establish C++ formatting and naming conventions.
-- [ ] Configure the CMake project.
-- [ ] Set C++20 as the baseline.
+- [x] Configure the CMake project.
+- [x] Set C++20 as the baseline.
 - [ ] Define optional C++23 feature detection.
 - [ ] Establish dependency and license tracking.
 - [ ] Add automated build infrastructure.
-- [ ] Establish testing conventions.
+- [x] Establish testing conventions.
 - [ ] Document the development environment.
 
 **Exit goal:** A clean repository with a documented, repeatable build process.
 
 ## Phase 1 — Core engine
 
-- [ ] Core types and utilities.
-- [ ] Logging and diagnostics.
+- [x] Core types and utilities.
+- [x] Logging and diagnostics.
 - [ ] Error handling and assertions.
 - [ ] Memory-management strategy.
 - [ ] Resource handles and lifetime rules.
-- [ ] File-system abstraction.
+- [x] File-system abstraction.
 - [ ] Configuration system.
 - [ ] Event system.
-- [ ] Threading utilities.
-- [ ] Job system and task scheduling.
+- [x] Threading utilities.
+- [x] Job system and task scheduling.
 - [ ] Profiling foundation.
-- [ ] Unit-test foundation.
+- [x] Unit-test foundation.
 
 **Exit goal:** A minimal engine application initializes, runs, and shuts down reliably.
 
 ## Phase 2 — Platform foundation
 
-- [ ] Window creation and management.
-- [ ] Keyboard and mouse input.
+- [x] Window creation and management.
+- [x] Keyboard and mouse input.
 - [ ] Gamepad input.
-- [ ] Timing and frame management.
+- [x] Timing and frame management.
 - [ ] Platform service abstractions.
-- [ ] Initial Linux implementation.
+- [x] Initial Linux implementation.
 - [ ] Windows implementation.
 - [ ] macOS implementation.
 
@@ -62,28 +62,29 @@ This roadmap describes the intended development direction of Katz Engine. Items 
 
 ## Phase 3 — Rendering foundation
 
-- [ ] Design the rendering hardware interface (RHI).
-- [ ] GPU resource management.
-- [ ] Buffers and textures.
-- [ ] Shader and pipeline management.
-- [ ] Render targets.
-- [ ] GPU synchronization and resource lifetime rules.
+- [x] Design the rendering hardware interface (RHI).
+- [x] GPU resource management.
+- [x] Buffers and textures.
+- [x] Shader and pipeline management.
+- [x] Render targets.
+- [x] GPU synchronization and resource lifetime rules.
 - [ ] Evaluate rendering backends.
 - [ ] Add rendering diagnostics.
 
-BGFX is an initial candidate, not a permanent commitment. The selected backend must be evaluated for performance, supported platforms, maintenance, and licensing.
+Vulkan is the current first renderer. Keep the rendering abstraction backend-neutral and evaluate additional backends only when platform requirements, performance measurements, maintenance, or licensing justify doing so.
 
 **Exit goal:** Render a basic scene through the engine abstraction.
 
 ## Phase 4 — Graphics and renderer
 
-- [ ] Cameras and transforms.
-- [ ] Mesh rendering.
-- [ ] Materials and material instances.
+- [x] Cameras and transforms.
+- [x] Mesh rendering.
+- [x] Materials and material instances.
+- [ ] Basic directional diffuse lighting with per-face normals.
 - [ ] Physically based rendering.
 - [ ] Forward+ rendering path.
 - [ ] Deferred rendering path.
-- [ ] Real-time lighting and shadows.
+- [ ] Multiple light types and real-time shadows.
 - [ ] Environment lighting.
 - [ ] Reflections and post-processing.
 - [ ] Frustum and occlusion culling.
@@ -354,17 +355,30 @@ Milestones are ordered by dependency and engineering readiness, not by promised 
 
 ## Current development status
 
-**Current target: M0 — Repository and development infrastructure.**
+**Current target: Phase 4 — Graphics and renderer.**
 
-Immediate priorities:
+The engine now has a working C++20/CMake foundation, core and platform
+systems, an RHI with a Vulkan implementation, and a windowed 3D runtime.
+The current test suite contains 31 registered tests.
 
-- [ ] Confirm repository structure.
-- [ ] Establish CMake and C++20 baseline.
-- [ ] Define formatting and code conventions.
-- [ ] Establish dependency and license review.
-- [ ] Create a minimal buildable engine project.
-- [ ] Add an automated build.
-- [ ] Create initial core tests.
+Implemented baseline:
+
+- [x] Core lifecycle, logging, filesystem/resource and job-system foundations.
+- [x] GLFW window, keyboard input, cursor-mode API and Linux runtime.
+- [x] Camera, transforms, camera movement and keyboard look controls.
+- [x] Vulkan buffers, textures, descriptors, pipelines and render targets.
+- [x] Window surface, swapchain presentation, resize handling and depth testing.
+- [x] Runtime cube mesh, material, camera uniforms and object uniforms.
+
+Current graphics work:
+
+- [ ] Basic directional diffuse lighting using per-face surface normals.
+- [ ] Configurable light and material parameters.
+- [ ] Multiple light types and shadow mapping.
+- [ ] Physically based rendering.
+
+The directional-lighting item is not complete until the runtime shader build,
+automated tests, and visual inspection all succeed.
 
 ## Architectural decisions to validate
 

@@ -2083,6 +2083,20 @@ int main()
     ))
         return EXIT_FAILURE;
 
+    // The renderer must flip clip-space Y relative to the engine's
+    // world-up camera convention for Vulkan's positive-height viewport.
+    const auto sourceViewProjection =
+        uploadCamera->GetViewProjectionMatrix().Data();
+
+    if (!Check(
+        cameraUniformData.viewProjection[1U] == -sourceViewProjection[1U] &&
+        cameraUniformData.viewProjection[5U] == -sourceViewProjection[5U] &&
+        cameraUniformData.viewProjection[9U] == -sourceViewProjection[9U] &&
+        cameraUniformData.viewProjection[13U] == -sourceViewProjection[13U],
+        "Camera uniform upload should flip clip-space Y for Vulkan."
+    ))
+        return EXIT_FAILURE;
+
     if (!Check(
         WriteCameraUniformBuffer(
             device,

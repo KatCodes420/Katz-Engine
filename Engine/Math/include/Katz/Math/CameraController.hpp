@@ -22,6 +22,10 @@ namespace Katz::Math
         float lookSensitivity{0.0025F};
         float maximumPitchRadians{1.55334306F};
         float maximumDeltaSeconds{0.1F};
+
+        // When enabled, pitch is accumulated without the FPS-style
+        // horizon clamp, allowing editor-style full vertical rotation.
+        bool allowFullPitchRotation{false};
     };
 
     // Applies movement and yaw/pitch input to a perspective or

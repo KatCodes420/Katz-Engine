@@ -354,6 +354,12 @@ namespace Katz::Platform
             return;
         }
 
+        // GLFW may reposition the cursor when changing modes.
+        // Discard the first callback after every transition so that
+        // the repositioning is never interpreted as camera movement.
+        m_hasCursorPosition = false;
+        m_cursorDelta = {};
+
         int glfwMode = GLFW_CURSOR_NORMAL;
 
         switch (mode)
@@ -368,12 +374,31 @@ namespace Katz::Platform
 
         case CursorMode::Disabled:
             glfwMode = GLFW_CURSOR_DISABLED;
-            m_hasCursorPosition = false;
-            m_cursorDelta = {};
             break;
         }
 
         glfwSetInputMode(m_handle, GLFW_CURSOR, glfwMode);
+    }
+
+    CursorMode Window::GetCursorMode() const noexcept
+    {
+        if (m_handle == nullptr)
+        {
+            return CursorMode::Normal;
+        }
+
+        switch (glfwGetInputMode(m_handle, GLFW_CURSOR))
+        {
+        case GLFW_CURSOR_HIDDEN:
+            return CursorMode::Hidden;
+
+        case GLFW_CURSOR_DISABLED:
+            return CursorMode::Disabled;
+
+        case GLFW_CURSOR_NORMAL:
+        default:
+            return CursorMode::Normal;
+        }
     }
 
     void Window::SetSize(

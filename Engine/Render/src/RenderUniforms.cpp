@@ -82,6 +82,14 @@ namespace Katz::Render
         CameraUniformData candidate;
         candidate.viewProjection = viewProjection.Data();
 
+        // Vulkan uses a top-left framebuffer origin with a positive-height
+        // viewport. Flip clip-space Y so engine world-up appears upward.
+        // Matrix4 is column-major, so row 1 occupies indices 1, 5, 9, 13.
+        candidate.viewProjection[1U] = -candidate.viewProjection[1U];
+        candidate.viewProjection[5U] = -candidate.viewProjection[5U];
+        candidate.viewProjection[9U] = -candidate.viewProjection[9U];
+        candidate.viewProjection[13U] = -candidate.viewProjection[13U];
+
         const Math::Vector3 position = camera.GetPosition();
         candidate.cameraPosition = {
             position.x,

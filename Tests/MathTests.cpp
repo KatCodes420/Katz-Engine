@@ -411,6 +411,69 @@ int main()
     ))
         return EXIT_FAILURE;
 
+    // Editor flight mode must allow vertical rotations beyond 180 degrees.
+    Katz::Math::CameraControllerSettings fullPitchSettings =
+        controllerSettings;
+    fullPitchSettings.lookSensitivity = 1.57079632679F;
+    fullPitchSettings.allowFullPitchRotation = true;
+
+    Katz::Math::CameraController fullPitchController(fullPitchSettings);
+
+    Katz::Math::CameraDesc fullPitchDesc{};
+    auto fullPitchCamera = Katz::Math::Camera::Create(
+        fullPitchDesc,
+        cameraError
+    );
+
+    if (!Check(
+        fullPitchController.IsValid() && fullPitchCamera.has_value(),
+        "Full-pitch camera controller and test camera should be valid."
+    ))
+        return EXIT_FAILURE;
+
+    Katz::Math::CameraControllerInput fullPitchInput{};
+    fullPitchInput.lookDeltaY = -1.0F;
+
+    bool completedHalfTurn = true;
+    for (int step = 0; step < 2; ++step)
+    {
+        completedHalfTurn =
+            completedHalfTurn &&
+            fullPitchController.Update(
+                *fullPitchCamera,
+                fullPitchInput,
+                0.0F,
+                cameraError
+            );
+    }
+
+    if (!Check(
+        completedHalfTurn &&
+        fullPitchCamera->GetForward().z > 0.99F,
+        "Editor camera should rotate through 180 degrees vertically."
+    ))
+        return EXIT_FAILURE;
+
+    bool completedFullTurn = true;
+    for (int step = 0; step < 2; ++step)
+    {
+        completedFullTurn =
+            completedFullTurn &&
+            fullPitchController.Update(
+                *fullPitchCamera,
+                fullPitchInput,
+                0.0F,
+                cameraError
+            );
+    }
+
+    if (!Check(
+        completedFullTurn &&
+        fullPitchCamera->GetForward().z < -0.99F,
+        "Editor camera should complete a full 360-degree vertical rotation."
+    ))
+        return EXIT_FAILURE;
+
     const Katz::Math::Transform3D transformBeforeInvalidDelta =
         controlledCamera->GetDesc().transform;
 
@@ -426,6 +489,127 @@ int main()
         controlledCamera->GetDesc().transform.rotation ==
             transformBeforeInvalidDelta.rotation,
         "Negative camera delta time must be rejected without changing the camera."
+    ))
+        return EXIT_FAILURE;
+
+
+    // Simulated mouse-look tests: no physical mouse is required.
+    Katz::Math::CameraDesc horizontalDesc{};
+    auto horizontalCamera = Katz::Math::Camera::Create(horizontalDesc, cameraError);
+
+    if (!Check(horizontalCamera.has_value(), "Horizontal look camera should be valid."))
+        return EXIT_FAILURE;
+
+    Katz::Math::CameraControllerInput mouseRight{};
+    mouseRight.lookDeltaX = 10.0F;
+
+    if (!Check(
+        cameraController.Update(*horizontalCamera, mouseRight, 0.0F, cameraError) &&
+        horizontalCamera->GetForward().x > 0.05F,
+        "Moving the mouse right should turn the camera toward +X."
+    ))
+        return EXIT_FAILURE;
+
+    Katz::Math::CameraControllerInput mouseLeft{};
+    mouseLeft.lookDeltaX = -20.0F;
+
+    if (!Check(
+        cameraController.Update(*horizontalCamera, mouseLeft, 0.0F, cameraError) &&
+        horizontalCamera->GetForward().x < -0.05F,
+        "Moving the mouse left should turn the camera toward -X."
+    ))
+        return EXIT_FAILURE;
+
+    Katz::Math::CameraDesc verticalDesc{};
+    auto verticalCamera = Katz::Math::Camera::Create(verticalDesc, cameraError);
+
+    if (!Check(verticalCamera.has_value(), "Vertical look camera should be valid."))
+        return EXIT_FAILURE;
+
+    Katz::Math::CameraControllerInput mouseDown{};
+    mouseDown.lookDeltaY = 10.0F;
+
+    if (!Check(
+        cameraController.Update(*verticalCamera, mouseDown, 0.0F, cameraError) &&
+        verticalCamera->GetForward().y < -0.05F,
+        "Moving the mouse down should turn the camera downward."
+    ))
+        return EXIT_FAILURE;
+
+    Katz::Math::CameraControllerInput mouseUp{};
+    mouseUp.lookDeltaY = -20.0F;
+
+    if (!Check(
+        cameraController.Update(*verticalCamera, mouseUp, 0.0F, cameraError) &&
+        verticalCamera->GetForward().y > 0.05F,
+        "Moving the mouse up should turn the camera upward."
+    ))
+        return EXIT_FAILURE;
+
+    // Simulated WASD and vertical movement.
+    Katz::Math::CameraDesc movementDesc{};
+    auto movementCamera = Katz::Math::Camera::Create(movementDesc, cameraError);
+
+    if (!Check(movementCamera.has_value(), "Movement camera should be valid."))
+        return EXIT_FAILURE;
+
+    Katz::Math::CameraControllerInput movement{};
+    movement.movement.z = 1.0F;
+
+    if (!Check(
+        cameraController.Update(*movementCamera, movement, 0.25F, cameraError) &&
+        NearlyEqual(movementCamera->GetPosition().z, -0.5F),
+        "W should move the camera forward."
+    ))
+        return EXIT_FAILURE;
+
+    movement = {};
+    movement.movement.z = -1.0F;
+
+    if (!Check(
+        cameraController.Update(*movementCamera, movement, 0.25F, cameraError) &&
+        NearlyEqual(movementCamera->GetPosition().z, 0.0F),
+        "S should move the camera backward."
+    ))
+        return EXIT_FAILURE;
+
+    movement = {};
+    movement.movement.x = 1.0F;
+
+    if (!Check(
+        cameraController.Update(*movementCamera, movement, 0.25F, cameraError) &&
+        NearlyEqual(movementCamera->GetPosition().x, 0.5F),
+        "D should move the camera right."
+    ))
+        return EXIT_FAILURE;
+
+    movement = {};
+    movement.movement.x = -1.0F;
+
+    if (!Check(
+        cameraController.Update(*movementCamera, movement, 0.25F, cameraError) &&
+        NearlyEqual(movementCamera->GetPosition().x, 0.0F),
+        "A should move the camera left."
+    ))
+        return EXIT_FAILURE;
+
+    movement = {};
+    movement.movement.y = 1.0F;
+
+    if (!Check(
+        cameraController.Update(*movementCamera, movement, 0.25F, cameraError) &&
+        NearlyEqual(movementCamera->GetPosition().y, 0.5F),
+        "Space should move the camera upward."
+    ))
+        return EXIT_FAILURE;
+
+    movement = {};
+    movement.movement.y = -1.0F;
+
+    if (!Check(
+        cameraController.Update(*movementCamera, movement, 0.25F, cameraError) &&
+        NearlyEqual(movementCamera->GetPosition().y, 0.0F),
+        "Shift should move the camera downward."
     ))
         return EXIT_FAILURE;
 

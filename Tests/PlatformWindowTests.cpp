@@ -107,8 +107,32 @@ int main()
     (void)window->IsKeyDown(KeyCode::W);
     (void)window->IsMouseButtonDown(MouseButton::Left);
 
+    window->SetCursorMode(CursorMode::Disabled);
+    if (!Check(
+        window->GetCursorMode() == CursorMode::Disabled,
+        "GLFW should report disabled cursor mode after capture is requested."
+    ))
+    {
+        return EXIT_FAILURE;
+    }
+
     window->SetCursorMode(CursorMode::Hidden);
+    if (!Check(
+        window->GetCursorMode() == CursorMode::Hidden,
+        "GLFW should report hidden cursor mode."
+    ))
+    {
+        return EXIT_FAILURE;
+    }
+
     window->SetCursorMode(CursorMode::Normal);
+    if (!Check(
+        window->GetCursorMode() == CursorMode::Normal,
+        "GLFW should restore normal cursor mode."
+    ))
+    {
+        return EXIT_FAILURE;
+    }
     window->SetTitle("Katz Engine Platform Test Updated");
 
     // Moving a Window transfers ownership without invalidating the handle.

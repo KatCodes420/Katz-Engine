@@ -91,24 +91,41 @@ namespace Katz::Math
         const Vector3 yawedForward =
             yawedRotation.Rotate(localForward);
 
-        const float currentPitch = std::asin(
-            std::clamp(yawedForward.y, -1.0F, 1.0F)
-        );
+        Quaternion updatedRotation{};
 
-        const float targetPitch = std::clamp(
-            currentPitch + pitchRadians,
-            -m_settings.maximumPitchRadians,
-            m_settings.maximumPitchRadians
-        );
+        if (m_settings.allowFullPitchRotation)
+        {
+            // Apply pitch incrementally around the camera's local right
+            // axis. Unlike an asin-based pitch angle, this can pass
+            // through 90, 180, 270 and 360 degrees without wrapping.
+            const Quaternion pitchRotation =
+                Quaternion::FromAxisAngle(localRight, pitchRadians);
 
-        const Quaternion pitchRotation =
-            Quaternion::FromAxisAngle(
-                localRight,
-                targetPitch - currentPitch
+            updatedRotation =
+                (yawedRotation * pitchRotation).Normalized();
+        }
+        else
+        {
+            // Conventional FPS camera: prevent looking beyond the horizon.
+            const float currentPitch = std::asin(
+                std::clamp(yawedForward.y, -1.0F, 1.0F)
             );
 
-        const Quaternion updatedRotation =
-            (yawedRotation * pitchRotation).Normalized();
+            const float targetPitch = std::clamp(
+                currentPitch + pitchRadians,
+                -m_settings.maximumPitchRadians,
+                m_settings.maximumPitchRadians
+            );
+
+            const Quaternion pitchRotation =
+                Quaternion::FromAxisAngle(
+                    localRight,
+                    targetPitch - currentPitch
+                );
+
+            updatedRotation =
+                (yawedRotation * pitchRotation).Normalized();
+        }
 
         Vector3 movementDirection =
             updatedRotation.Rotate(localRight) * input.movement.x +

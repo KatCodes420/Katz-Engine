@@ -132,6 +132,7 @@ namespace Katz::Platform
         [[nodiscard]] CursorPosition GetCursorPosition() const noexcept;
         [[nodiscard]] CursorDelta ConsumeCursorDelta() noexcept;
         void SetCursorMode(CursorMode mode) noexcept;
+        [[nodiscard]] CursorMode GetCursorMode() const noexcept;
 
         void SetSize(std::uint32_t width, std::uint32_t height) noexcept;
         void Iconify() noexcept;
