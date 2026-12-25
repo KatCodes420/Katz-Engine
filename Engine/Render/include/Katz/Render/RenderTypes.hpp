@@ -453,6 +453,7 @@ namespace Katz::Render
     {
         TextureHandle colorAttachment{};
         TextureHandle depthAttachment{};
+        bool sampledDepthAttachment{false};
     };
 
     struct RenderViewport final

@@ -921,7 +921,9 @@ namespace Katz::Render
         }
 
         const VkImageLayout imageLayout =
-            m_textures->GetCurrentLayout(textureHandle);
+            nativeImage->GetAspect() == VK_IMAGE_ASPECT_DEPTH_BIT
+                ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL
+                : m_textures->GetCurrentLayout(textureHandle);
 
         if (!set.native.WriteSampledImage(
             binding,

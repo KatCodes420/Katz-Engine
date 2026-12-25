@@ -24,6 +24,9 @@ namespace Katz::Render
         VkAttachmentLoadOp depthLoadOp{VK_ATTACHMENT_LOAD_OP_CLEAR};
         VkAttachmentStoreOp depthStoreOp{VK_ATTACHMENT_STORE_OP_DONT_CARE};
         VkImageLayout depthInitialLayout{VK_IMAGE_LAYOUT_UNDEFINED};
+        VkImageLayout depthFinalLayout{
+            VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL
+        };
     };
 
     // Owns a single-subpass render pass with one color attachment and
@@ -58,6 +61,7 @@ namespace Katz::Render
         [[nodiscard]] VkFormat GetColorFormat() const noexcept;
         [[nodiscard]] VkImageLayout GetColorFinalLayout() const noexcept;
         [[nodiscard]] VkFormat GetDepthFormat() const noexcept;
+        [[nodiscard]] VkImageLayout GetDepthFinalLayout() const noexcept;
         [[nodiscard]] bool HasDepthAttachment() const noexcept;
 
         [[nodiscard]] std::uint32_t GetAttachmentCount() const noexcept;

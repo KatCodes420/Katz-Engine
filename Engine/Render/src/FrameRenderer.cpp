@@ -92,6 +92,24 @@ namespace Katz::Render
         std::string& error
     ) const
     {
+        FrameRenderPass pass{};
+        pass.scene = &scene;
+        pass.camera = &camera;
+        pass.frame = desc;
+        pass.cameraUniformBuffer = m_cameraUniformBuffer;
+        pass.cameraUniformBufferOffset = m_cameraUniformBufferOffset;
+
+        return Render(
+            std::span<const FrameRenderPass>{&pass, 1U},
+            error
+        );
+    }
+
+    bool FrameRenderer::Render(
+        std::span<const FrameRenderPass> passes,
+        std::string& error
+    ) const
+    {
         error.clear();
 
         if (!IsValid())
@@ -100,39 +118,70 @@ namespace Katz::Render
             return false;
         }
 
-        if (!scene.IsCompatibleWith(*m_device))
+        if (passes.empty())
         {
-            error = "Scene belongs to a different render device.";
+            error = "A frame must contain at least one render pass.";
             return false;
         }
 
-        if (!camera.IsValid())
+        // Validate every pass before beginning the frame.
+        for (const FrameRenderPass& pass : passes)
         {
-            error = "Cannot render with an invalid camera.";
-            return false;
-        }
-
-        std::optional<RenderTargetDesc> targetDesc;
-
-        // Validate an explicit target before beginning the frame.
-        if (!desc.useCurrentBackbuffer)
-        {
-            if (!desc.renderTarget.IsValid() ||
-                !m_device->IsRenderTargetValid(desc.renderTarget))
+            if (pass.scene == nullptr || pass.camera == nullptr)
             {
-                error = "Frame render target is invalid or stale.";
+                error = "Frame render pass requires a scene and camera.";
                 return false;
             }
 
-            targetDesc =
-                m_device->GetRenderTargetDesc(desc.renderTarget);
-
-            if (!targetDesc.has_value() ||
-                !targetDesc->colorAttachment.IsValid() ||
-                !m_device->IsTextureValid(targetDesc->colorAttachment))
+            if (!pass.scene->IsCompatibleWith(*m_device))
             {
-                error = "Frame render target has no valid color attachment.";
+                error = "Frame render pass scene belongs to a different device.";
                 return false;
+            }
+
+            if (!pass.camera->IsValid())
+            {
+                error = "Frame render pass camera is invalid.";
+                return false;
+            }
+
+            if (!ValidateCameraBuffer(
+                *m_device,
+                pass.cameraUniformBuffer,
+                pass.cameraUniformBufferOffset,
+                error
+            ))
+            {
+                return false;
+            }
+
+            if (!pass.frame.useCurrentBackbuffer)
+            {
+                if (!pass.frame.renderTarget.IsValid() ||
+                    !m_device->IsRenderTargetValid(pass.frame.renderTarget))
+                {
+                    error = "Frame render pass target is invalid or stale.";
+                    return false;
+                }
+
+                const auto targetDesc =
+                    m_device->GetRenderTargetDesc(pass.frame.renderTarget);
+
+                if (!targetDesc.has_value() ||
+                    !targetDesc->colorAttachment.IsValid() ||
+                    !m_device->IsTextureValid(targetDesc->colorAttachment))
+                {
+                    error = "Frame render pass target has no valid color attachment.";
+                    return false;
+                }
+
+                if (pass.frame.clearDepthEnabled &&
+                    (!targetDesc->depthAttachment.IsValid() ||
+                     !m_device->IsTextureValid(targetDesc->depthAttachment)))
+                {
+                    error = "Frame render pass depth clearing requires a valid depth attachment.";
+                    return false;
+                }
             }
         }
 
@@ -165,141 +214,145 @@ namespace Katz::Render
             return false;
         };
 
-        RenderTargetHandle renderTarget = desc.renderTarget;
-
-        if (desc.useCurrentBackbuffer)
+        for (const FrameRenderPass& pass : passes)
         {
-            renderTarget = m_device->GetCurrentBackbufferRenderTarget();
+            const FrameRenderDesc& desc = pass.frame;
 
-            if (!renderTarget.IsValid() ||
-                !m_device->IsRenderTargetValid(renderTarget))
+            RenderTargetHandle renderTarget = desc.renderTarget;
+            std::optional<RenderTargetDesc> targetDesc;
+
+            if (desc.useCurrentBackbuffer)
             {
-                error = "No valid backbuffer is available for the active frame.";
-                return abortAfterFailure();
-            }
+                renderTarget = m_device->GetCurrentBackbufferRenderTarget();
 
-            targetDesc = m_device->GetRenderTargetDesc(renderTarget);
-        }
-
-        if (!targetDesc.has_value() ||
-            !targetDesc->colorAttachment.IsValid() ||
-            !m_device->IsTextureValid(targetDesc->colorAttachment))
-        {
-            error = "Frame render target has no valid color attachment.";
-            return abortAfterFailure();
-        }
-
-        if (desc.clearDepthEnabled &&
-            (!targetDesc->depthAttachment.IsValid() ||
-             !m_device->IsTextureValid(targetDesc->depthAttachment)))
-        {
-            error = "Depth clearing requires a valid depth attachment.";
-            return abortAfterFailure();
-        }
-
-        RenderViewport viewport = desc.viewport;
-        ScissorRect scissor = desc.scissor;
-        Math::Camera frameCamera = camera;
-
-        if (desc.useCurrentBackbuffer)
-        {
-            const auto colorDesc =
-                m_device->GetTextureDesc(targetDesc->colorAttachment);
-
-            if (!colorDesc.has_value() ||
-                colorDesc->width == 0U ||
-                colorDesc->height == 0U)
-            {
-                error = "Current backbuffer has an invalid texture extent.";
-                return abortAfterFailure();
-            }
-
-            viewport = {
-                0.0F,
-                0.0F,
-                static_cast<float>(colorDesc->width),
-                static_cast<float>(colorDesc->height),
-                0.0F,
-                1.0F
-            };
-
-            scissor = {
-                0,
-                0,
-                colorDesc->width,
-                colorDesc->height
-            };
-
-            if (frameCamera.GetDesc().projectionType ==
-                Math::CameraProjectionType::Perspective)
-            {
-                const auto& cameraDesc = frameCamera.GetDesc();
-
-                const float aspectRatio =
-                    static_cast<float>(colorDesc->width) /
-                    static_cast<float>(colorDesc->height);
-
-                if (!frameCamera.SetPerspective(
-                    cameraDesc.verticalFovRadians,
-                    aspectRatio,
-                    cameraDesc.nearPlane,
-                    cameraDesc.farPlane,
-                    error
-                ))
+                if (!renderTarget.IsValid() ||
+                    !m_device->IsRenderTargetValid(renderTarget))
                 {
+                    error = "No valid backbuffer is available for the active frame.";
                     return abortAfterFailure();
                 }
             }
-        }
 
-        // Upload after acquisition so the projection uses the actual
-        // backbuffer extent, including after a swapchain resize.
-        if (!WriteCameraUniformBuffer(
-            *m_device,
-            m_cameraUniformBuffer,
-            m_cameraUniformBufferOffset,
-            frameCamera,
-            error
-        ))
-        {
-            return abortAfterFailure();
-        }
+            targetDesc = m_device->GetRenderTargetDesc(renderTarget);
 
-        if (!m_device->BindRenderTarget(renderTarget, error))
-        {
-            return abortAfterFailure();
-        }
+            if (!targetDesc.has_value() ||
+                !targetDesc->colorAttachment.IsValid() ||
+                !m_device->IsTextureValid(targetDesc->colorAttachment))
+            {
+                error = "Frame render target has no valid color attachment.";
+                return abortAfterFailure();
+            }
 
-        if (!m_device->SetViewport(viewport, error))
-        {
-            return abortAfterFailure();
-        }
+            if (desc.clearDepthEnabled &&
+                (!targetDesc->depthAttachment.IsValid() ||
+                 !m_device->IsTextureValid(targetDesc->depthAttachment)))
+            {
+                error = "Depth clearing requires a valid depth attachment.";
+                return abortAfterFailure();
+            }
 
-        if (!m_device->SetScissor(scissor, error))
-        {
-            return abortAfterFailure();
-        }
+            RenderViewport viewport = desc.viewport;
+            ScissorRect scissor = desc.scissor;
+            Math::Camera frameCamera = *pass.camera;
 
-        if (desc.clearColorEnabled &&
-            !m_device->ClearColor(desc.colorClearValue, error))
-        {
-            return abortAfterFailure();
-        }
+            if (desc.useCurrentBackbuffer)
+            {
+                const auto colorDesc =
+                    m_device->GetTextureDesc(targetDesc->colorAttachment);
 
-        if (desc.clearDepthEnabled &&
-            !m_device->ClearDepth(desc.depthClearValue, error))
-        {
-            return abortAfterFailure();
-        }
+                if (!colorDesc.has_value() ||
+                    colorDesc->width == 0U ||
+                    colorDesc->height == 0U)
+                {
+                    error = "Current backbuffer has an invalid texture extent.";
+                    return abortAfterFailure();
+                }
 
-        if (!scene.Execute(error))
-        {
-            return abortAfterFailure();
+                viewport = {
+                    0.0F,
+                    0.0F,
+                    static_cast<float>(colorDesc->width),
+                    static_cast<float>(colorDesc->height),
+                    0.0F,
+                    1.0F
+                };
+
+                scissor = {
+                    0,
+                    0,
+                    colorDesc->width,
+                    colorDesc->height
+                };
+
+                if (frameCamera.GetDesc().projectionType ==
+                    Math::CameraProjectionType::Perspective)
+                {
+                    const auto& cameraDesc = frameCamera.GetDesc();
+
+                    const float aspectRatio =
+                        static_cast<float>(colorDesc->width) /
+                        static_cast<float>(colorDesc->height);
+
+                    if (!frameCamera.SetPerspective(
+                        cameraDesc.verticalFovRadians,
+                        aspectRatio,
+                        cameraDesc.nearPlane,
+                        cameraDesc.farPlane,
+                        error
+                    ))
+                    {
+                        return abortAfterFailure();
+                    }
+                }
+            }
+
+            if (!WriteCameraUniformBuffer(
+                *m_device,
+                pass.cameraUniformBuffer,
+                pass.cameraUniformBufferOffset,
+                frameCamera,
+                error
+            ))
+            {
+                return abortAfterFailure();
+            }
+
+            if (!m_device->BindRenderTarget(renderTarget, error))
+            {
+                return abortAfterFailure();
+            }
+
+            if (!m_device->SetViewport(viewport, error))
+            {
+                return abortAfterFailure();
+            }
+
+            if (!m_device->SetScissor(scissor, error))
+            {
+                return abortAfterFailure();
+            }
+
+            if (desc.clearColorEnabled &&
+                !m_device->ClearColor(desc.colorClearValue, error))
+            {
+                return abortAfterFailure();
+            }
+
+            if (desc.clearDepthEnabled &&
+                !m_device->ClearDepth(desc.depthClearValue, error))
+            {
+                return abortAfterFailure();
+            }
+
+            if (!pass.scene->Execute(error))
+            {
+                return abortAfterFailure();
+            }
         }
 
         if (!m_device->EndFrame(error))
         {
-            return abortAfterFailure();
+            return false;
         }
 
         return true;

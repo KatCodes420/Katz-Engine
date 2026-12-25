@@ -255,6 +255,14 @@ if(KATZ_ENABLE_VULKAN)
         "${KATZ_RUNTIME_SHADER_DIR}/scene.frag.spv"
     )
 
+    set(KATZ_RUNTIME_SHADOW_VERTEX_SPIRV
+        "${KATZ_RUNTIME_SHADER_DIR}/shadow.vert.spv"
+    )
+
+    set(KATZ_RUNTIME_SHADOW_FRAGMENT_SPIRV
+        "${KATZ_RUNTIME_SHADER_DIR}/shadow.frag.spv"
+    )
+
     add_custom_command(
         OUTPUT "${KATZ_RUNTIME_VERTEX_SPIRV}"
         COMMAND ${CMAKE_COMMAND} -E make_directory
@@ -283,10 +291,36 @@ if(KATZ_ENABLE_VULKAN)
         VERBATIM
     )
 
+    add_custom_command(
+        OUTPUT "${KATZ_RUNTIME_SHADOW_VERTEX_SPIRV}"
+        COMMAND "${KATZ_GLSLANG_VALIDATOR}"
+            --target-env vulkan1.2
+            -V
+            "${CMAKE_CURRENT_SOURCE_DIR}/Engine/Runtime/Shaders/shadow.vert"
+            -o "${KATZ_RUNTIME_SHADOW_VERTEX_SPIRV}"
+        DEPENDS
+            "${CMAKE_CURRENT_SOURCE_DIR}/Engine/Runtime/Shaders/shadow.vert"
+        VERBATIM
+    )
+
+    add_custom_command(
+        OUTPUT "${KATZ_RUNTIME_SHADOW_FRAGMENT_SPIRV}"
+        COMMAND "${KATZ_GLSLANG_VALIDATOR}"
+            --target-env vulkan1.2
+            -V
+            "${CMAKE_CURRENT_SOURCE_DIR}/Engine/Runtime/Shaders/shadow.frag"
+            -o "${KATZ_RUNTIME_SHADOW_FRAGMENT_SPIRV}"
+        DEPENDS
+            "${CMAKE_CURRENT_SOURCE_DIR}/Engine/Runtime/Shaders/shadow.frag"
+        VERBATIM
+    )
+
     add_custom_target(katz_runtime_shaders
         DEPENDS
             "${KATZ_RUNTIME_VERTEX_SPIRV}"
             "${KATZ_RUNTIME_FRAGMENT_SPIRV}"
+            "${KATZ_RUNTIME_SHADOW_VERTEX_SPIRV}"
+            "${KATZ_RUNTIME_SHADOW_FRAGMENT_SPIRV}"
     )
 
     add_dependencies(katz_engine katz_runtime_shaders)

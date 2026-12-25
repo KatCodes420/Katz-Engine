@@ -6,6 +6,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <string>
 
 namespace Katz::Render
@@ -26,7 +27,17 @@ namespace Katz::Render
         bool useCurrentBackbuffer{false};
     };
 
-    // Coordinates one frame. All resources are borrowed, not owned.
+    struct FrameRenderPass final
+    {
+        const Scene* scene{nullptr};
+        const Math::Camera* camera{nullptr};
+        FrameRenderDesc frame{};
+        BufferHandle cameraUniformBuffer{};
+        std::uint64_t cameraUniformBufferOffset{0U};
+    };
+
+    // Coordinates one or more rendering passes in a single frame.
+    // All referenced scenes, cameras, buffers, and targets are borrowed.
     class FrameRenderer final
     {
     public:
@@ -45,6 +56,11 @@ namespace Katz::Render
             const Scene& scene,
             const Math::Camera& camera,
             const FrameRenderDesc& desc,
+            std::string& error
+        ) const;
+
+        [[nodiscard]] bool Render(
+            std::span<const FrameRenderPass> passes,
             std::string& error
         ) const;
 

@@ -195,8 +195,7 @@ namespace Katz::Render
             depthAttachment.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
             depthAttachment.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
             depthAttachment.initialLayout = desc.depthInitialLayout;
-            depthAttachment.finalLayout =
-                VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+            depthAttachment.finalLayout = desc.depthFinalLayout;
 
             depthReference.attachment = 1U;
             depthReference.layout =
@@ -317,16 +316,27 @@ namespace Katz::Render
 
         if (hasDepth)
         {
-            dependencies[1].dstStageMask |=
-                static_cast<VkPipelineStageFlags>(
-                    VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
-                    VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT
-                );
-            dependencies[1].dstAccessMask |=
-                static_cast<VkAccessFlags>(
-                    VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
-                    VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT
-                );
+            if (desc.depthFinalLayout ==
+                VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL)
+            {
+                dependencies[1].dstStageMask |=
+                    VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+                dependencies[1].dstAccessMask |=
+                    VK_ACCESS_SHADER_READ_BIT;
+            }
+            else
+            {
+                dependencies[1].dstStageMask |=
+                    static_cast<VkPipelineStageFlags>(
+                        VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+                        VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT
+                    );
+                dependencies[1].dstAccessMask |=
+                    static_cast<VkAccessFlags>(
+                        VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
+                        VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT
+                    );
+            }
         }
 
         dependencies[1].dependencyFlags = VK_DEPENDENCY_BY_REGION_BIT;
@@ -415,6 +425,11 @@ namespace Katz::Render
     VkFormat VulkanRenderPass::GetDepthFormat() const noexcept
     {
         return m_desc.depthFormat;
+    }
+
+    VkImageLayout VulkanRenderPass::GetDepthFinalLayout() const noexcept
+    {
+        return m_desc.depthFinalLayout;
     }
 
     bool VulkanRenderPass::HasDepthAttachment() const noexcept

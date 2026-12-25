@@ -1552,11 +1552,25 @@ namespace Katz::Render
         vkCmdEndRenderPass(m_commandBuffers.front());
         m_renderPassActive = false;
 
-        return m_textures.SetCurrentLayout(
+        if (!m_textures.SetCurrentLayout(
             targetDesc->colorAttachment,
             renderPass->GetColorFinalLayout(),
             error
-        );
+        ))
+        {
+            return false;
+        }
+
+        if (targetDesc->depthAttachment.IsValid())
+        {
+            return m_textures.SetCurrentLayout(
+                targetDesc->depthAttachment,
+                renderPass->GetDepthFinalLayout(),
+                error
+            );
+        }
+
+        return true;
     }
 
     void VulkanRenderDevice::ResetRenderState() noexcept
@@ -2439,6 +2453,41 @@ namespace Katz::Render
             ))
         {
             return false;
+        }
+
+        if (targetDesc->depthAttachment.IsValid())
+        {
+            if (!CaptureFrameTextureLayout(
+                targetDesc->depthAttachment,
+                error
+            ))
+            {
+                return false;
+            }
+
+            VulkanImage* depthImage =
+                m_textures.GetNativeImage(targetDesc->depthAttachment);
+
+            if (depthImage == nullptr)
+            {
+                error = "Render target depth attachment image is unavailable.";
+                return false;
+            }
+
+            const VkImageLayout depthLayout =
+                m_textures.GetCurrentLayout(targetDesc->depthAttachment);
+
+            if (depthLayout !=
+                    VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL &&
+                !depthImage->RecordLayoutTransition(
+                    commandBuffer,
+                    depthLayout,
+                    VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+                    error
+                ))
+            {
+                return false;
+            }
         }
 
         const VkExtent2D extent = framebuffer->GetExtent();

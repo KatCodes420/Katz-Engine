@@ -28,7 +28,74 @@ layout(set = 2, binding = 0, std140) uniform LightingBlock
     SpotLight spotLights[4];
 } lightingData;
 
+layout(set = 3, binding = 0, std140) uniform ShadowCameraBlock
+{
+    mat4 lightViewProjection;
+} shadowData;
+
+layout(set = 4, binding = 0) uniform texture2D shadowDepthTexture;
+layout(set = 4, binding = 1) uniform sampler shadowDepthSampler;
+
 layout(location = 0) out vec4 outColor;
+
+float CalculateDirectionalShadowVisibility(vec3 normal)
+{
+    vec4 lightClip = shadowData.lightViewProjection *
+        vec4(inWorldPosition, 1.0);
+
+    if (lightClip.w <= 0.0001)
+    {
+        return 1.0;
+    }
+
+    vec3 projected = lightClip.xyz / lightClip.w;
+    vec2 shadowUv = projected.xy * 0.5 + 0.5;
+
+    if (projected.z <= 0.0 ||
+        projected.z >= 1.0 ||
+        any(lessThan(shadowUv, vec2(0.0))) ||
+        any(greaterThan(shadowUv, vec2(1.0))))
+    {
+        return 1.0;
+    }
+
+    ivec2 shadowSize = textureSize(
+        sampler2D(shadowDepthTexture, shadowDepthSampler),
+        0
+    );
+    vec2 texelSize = 1.0 / vec2(shadowSize);
+
+    float normalLightDot = max(
+        dot(normal, normalize(lightingData.lightDirection.xyz)),
+        0.0
+    );
+
+    float bias = max(
+        0.0015 * (1.0 - normalLightDot),
+        0.00035
+    );
+
+    float visibility = 0.0;
+
+    for (int y = -1; y <= 1; ++y)
+    {
+        for (int x = -1; x <= 1; ++x)
+        {
+            vec2 sampleUv = shadowUv +
+                vec2(float(x), float(y)) * texelSize;
+
+            float closestDepth = texture(
+                sampler2D(shadowDepthTexture, shadowDepthSampler),
+                sampleUv
+            ).r;
+
+            visibility +=
+                projected.z - bias <= closestDepth ? 1.0 : 0.0;
+        }
+    }
+
+    return visibility / 9.0;
+}
 
 void main()
 {
@@ -43,9 +110,17 @@ void main()
 
     vec3 ambientLighting = vec3(ambientStrength);
 
+    float directionalShadow =
+        CalculateDirectionalShadowVisibility(normal);
+
     vec3 directionalLighting =
         lightingData.lightColorIntensity.rgb *
-        (directionalDiffuse * diffuseStrength * directionalIntensity);
+        (
+            directionalDiffuse *
+            diffuseStrength *
+            directionalIntensity *
+            directionalShadow
+        );
 
     vec3 pointLighting = vec3(0.0);
     int pointLightCount = clamp(

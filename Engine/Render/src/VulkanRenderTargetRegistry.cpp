@@ -184,6 +184,14 @@ namespace Katz::Render
 
         const bool hasDepth = desc.depthAttachment.IsValid();
 
+        if (desc.sampledDepthAttachment && !hasDepth)
+        {
+            return {
+                {},
+                "A sampled depth attachment requires a valid depth texture."
+            };
+        }
+
         if (!hasDepth && desc.depthAttachment != TextureHandle{})
         {
             return {
@@ -330,6 +338,10 @@ namespace Katz::Render
             renderPassDesc.depthStoreOp = VK_ATTACHMENT_STORE_OP_STORE;
             renderPassDesc.depthInitialLayout =
                 VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+            renderPassDesc.depthFinalLayout =
+                desc.sampledDepthAttachment
+                    ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL
+                    : VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
         }
 
         if (!renderPass.Initialize(*m_context, renderPassDesc, error))

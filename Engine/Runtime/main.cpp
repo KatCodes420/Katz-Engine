@@ -26,6 +26,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <span>
@@ -603,11 +604,38 @@ int main()
         return setupFailure(error);
     }
 
+    std::vector<std::uint32_t> shadowVertexSpirv;
+    std::vector<std::uint32_t> shadowFragmentSpirv;
+
+    if (!LoadSpirv(
+        shaderDirectory / "shadow.vert.spv",
+        shadowVertexSpirv,
+        error
+    ))
+    {
+        return setupFailure(error);
+    }
+
+    if (!LoadSpirv(
+        shaderDirectory / "shadow.frag.spv",
+        shadowFragmentSpirv,
+        error
+    ))
+    {
+        return setupFailure(error);
+    }
+
     Render::ShaderDesc vertexShaderDesc{};
     vertexShaderDesc.stage = Render::ShaderStage::Vertex;
 
     Render::ShaderDesc fragmentShaderDesc{};
     fragmentShaderDesc.stage = Render::ShaderStage::Fragment;
+
+    Render::ShaderDesc shadowVertexShaderDesc{};
+    shadowVertexShaderDesc.stage = Render::ShaderStage::Vertex;
+
+    Render::ShaderDesc shadowFragmentShaderDesc{};
+    shadowFragmentShaderDesc.stage = Render::ShaderStage::Fragment;
 
     const Render::ShaderCreateResult vertexShader =
         renderDevice.CreateShader(
@@ -632,6 +660,34 @@ int main()
     {
         return setupFailure(
             "Runtime fragment shader creation failed: " + fragmentShader.error
+        );
+    }
+
+    const Render::ShaderCreateResult shadowVertexShader =
+        renderDevice.CreateShader(
+            shadowVertexShaderDesc,
+            std::as_bytes(std::span{shadowVertexSpirv})
+        );
+
+    if (!shadowVertexShader.Succeeded())
+    {
+        return setupFailure(
+            "Shadow vertex shader creation failed: " +
+            shadowVertexShader.error
+        );
+    }
+
+    const Render::ShaderCreateResult shadowFragmentShader =
+        renderDevice.CreateShader(
+            shadowFragmentShaderDesc,
+            std::as_bytes(std::span{shadowFragmentSpirv})
+        );
+
+    if (!shadowFragmentShader.Succeeded())
+    {
+        return setupFailure(
+            "Shadow fragment shader creation failed: " +
+            shadowFragmentShader.error
         );
     }
 
@@ -699,6 +755,24 @@ int main()
         );
     }
 
+    // The light camera has its own uniform buffer so its matrix remains
+    // available to the visible fragment shader after the shadow pass.
+    Render::BufferDesc shadowCameraBufferDesc{};
+    shadowCameraBufferDesc.sizeBytes = sizeof(Render::CameraUniformData);
+    shadowCameraBufferDesc.usage = Render::BufferUsage::Uniform;
+    shadowCameraBufferDesc.dynamic = true;
+
+    const Render::BufferCreateResult shadowCameraBuffer =
+        renderDevice.CreateBuffer(shadowCameraBufferDesc);
+
+    if (!shadowCameraBuffer.Succeeded())
+    {
+        return setupFailure(
+            "Shadow camera buffer creation failed: " +
+            shadowCameraBuffer.error
+        );
+    }
+
     // Per-object model uniform buffer.
     Render::BufferDesc objectBufferDesc{};
     objectBufferDesc.sizeBytes = sizeof(Render::ObjectUniformData);
@@ -740,6 +814,73 @@ int main()
     {
         return setupFailure(
             "Lighting uniform buffer creation failed: " + lightingBuffer.error
+        );
+    }
+
+    // Create a sampled depth map and a small dummy color attachment.
+    constexpr std::uint32_t shadowMapExtent = 1024U;
+
+    Render::TextureDesc shadowDepthTextureDesc{};
+    shadowDepthTextureDesc.width = shadowMapExtent;
+    shadowDepthTextureDesc.height = shadowMapExtent;
+    shadowDepthTextureDesc.format = Render::TextureFormat::Depth32_Float;
+
+    const Render::TextureCreateResult shadowDepthTexture =
+        renderDevice.CreateTexture(shadowDepthTextureDesc);
+
+    if (!shadowDepthTexture.Succeeded())
+    {
+        return setupFailure(
+            "Shadow depth texture creation failed: " +
+            shadowDepthTexture.error
+        );
+    }
+
+    Render::TextureDesc shadowColorTextureDesc{};
+    shadowColorTextureDesc.width = shadowMapExtent;
+    shadowColorTextureDesc.height = shadowMapExtent;
+    shadowColorTextureDesc.format = Render::TextureFormat::RGBA8_UNorm;
+
+    const Render::TextureCreateResult shadowColorTexture =
+        renderDevice.CreateTexture(shadowColorTextureDesc);
+
+    if (!shadowColorTexture.Succeeded())
+    {
+        return setupFailure(
+            "Shadow target color texture creation failed: " +
+            shadowColorTexture.error
+        );
+    }
+
+    Render::RenderTargetDesc shadowTargetDesc{};
+    shadowTargetDesc.colorAttachment = shadowColorTexture.handle;
+    shadowTargetDesc.depthAttachment = shadowDepthTexture.handle;
+    shadowTargetDesc.sampledDepthAttachment = true;
+
+    const Render::RenderTargetCreateResult shadowRenderTarget =
+        renderDevice.CreateRenderTarget(shadowTargetDesc);
+
+    if (!shadowRenderTarget.Succeeded())
+    {
+        return setupFailure(
+            "Shadow render target creation failed: " +
+            shadowRenderTarget.error
+        );
+    }
+
+    Render::SamplerDesc shadowSamplerDesc{};
+    shadowSamplerDesc.minFilter = Render::SamplerFilter::Nearest;
+    shadowSamplerDesc.magFilter = Render::SamplerFilter::Nearest;
+    shadowSamplerDesc.addressU = Render::SamplerAddressMode::ClampToEdge;
+    shadowSamplerDesc.addressV = Render::SamplerAddressMode::ClampToEdge;
+
+    const Render::SamplerCreateResult shadowSampler =
+        renderDevice.CreateSampler(shadowSamplerDesc);
+
+    if (!shadowSampler.Succeeded())
+    {
+        return setupFailure(
+            "Shadow sampler creation failed: " + shadowSampler.error
         );
     }
 
@@ -853,6 +994,54 @@ int main()
         );
     }
 
+    Render::DescriptorSetLayoutDesc shadowFragmentLayoutDesc{};
+    shadowFragmentLayoutDesc.bindings = {
+        {
+            0U,
+            Render::DescriptorResourceType::UniformBuffer,
+            Render::ShaderStageFlags::Fragment,
+            1U
+        }
+    };
+
+    const Render::DescriptorSetLayoutCreateResult shadowFragmentLayout =
+        renderDevice.CreateDescriptorSetLayout(shadowFragmentLayoutDesc);
+
+    if (!shadowFragmentLayout.Succeeded())
+    {
+        return setupFailure(
+            "Shadow fragment descriptor layout creation failed: " +
+            shadowFragmentLayout.error
+        );
+    }
+
+    Render::DescriptorSetLayoutDesc shadowTextureLayoutDesc{};
+    shadowTextureLayoutDesc.bindings = {
+        {
+            0U,
+            Render::DescriptorResourceType::SampledTexture,
+            Render::ShaderStageFlags::Fragment,
+            1U
+        },
+        {
+            1U,
+            Render::DescriptorResourceType::Sampler,
+            Render::ShaderStageFlags::Fragment,
+            1U
+        }
+    };
+
+    const Render::DescriptorSetLayoutCreateResult shadowTextureLayout =
+        renderDevice.CreateDescriptorSetLayout(shadowTextureLayoutDesc);
+
+    if (!shadowTextureLayout.Succeeded())
+    {
+        return setupFailure(
+            "Shadow texture descriptor layout creation failed: " +
+            shadowTextureLayout.error
+        );
+    }
+
     const Render::DescriptorSetCreateResult cameraSet =
         renderDevice.CreateDescriptorSet(uniformLayout.handle);
 
@@ -891,6 +1080,42 @@ int main()
     {
         return setupFailure(
             "Lighting descriptor set creation failed: " + lightingSet.error
+        );
+    }
+
+    // Set 0 for the depth-only shadow pipeline.
+    const Render::DescriptorSetCreateResult shadowCameraSet =
+        renderDevice.CreateDescriptorSet(uniformLayout.handle);
+
+    if (!shadowCameraSet.Succeeded())
+    {
+        return setupFailure(
+            "Shadow camera descriptor set creation failed: " +
+            shadowCameraSet.error
+        );
+    }
+
+    // Set 3 for the visible fragment shader's light matrix.
+    const Render::DescriptorSetCreateResult shadowCameraFragmentSet =
+        renderDevice.CreateDescriptorSet(shadowFragmentLayout.handle);
+
+    if (!shadowCameraFragmentSet.Succeeded())
+    {
+        return setupFailure(
+            "Shadow fragment camera descriptor set creation failed: " +
+            shadowCameraFragmentSet.error
+        );
+    }
+
+    // Set 4 for the depth texture and its sampler.
+    const Render::DescriptorSetCreateResult shadowTextureSet =
+        renderDevice.CreateDescriptorSet(shadowTextureLayout.handle);
+
+    if (!shadowTextureSet.Succeeded())
+    {
+        return setupFailure(
+            "Shadow texture descriptor set creation failed: " +
+            shadowTextureSet.error
         );
     }
 
@@ -948,10 +1173,65 @@ int main()
         return setupFailure("Lighting descriptor write failed: " + error);
     }
 
+    if (!renderDevice.WriteDescriptorBuffer(
+        shadowCameraSet.handle,
+        0U,
+        0U,
+        shadowCameraBuffer.handle,
+        0U,
+        sizeof(Render::CameraUniformData),
+        error
+    ))
+    {
+        return setupFailure(
+            "Shadow camera descriptor write failed: " + error
+        );
+    }
+
+    if (!renderDevice.WriteDescriptorBuffer(
+        shadowCameraFragmentSet.handle,
+        0U,
+        0U,
+        shadowCameraBuffer.handle,
+        0U,
+        sizeof(float) * 16U,
+        error
+    ))
+    {
+        return setupFailure(
+            "Shadow fragment camera descriptor write failed: " + error
+        );
+    }
+
+    if (!renderDevice.WriteDescriptorTexture(
+        shadowTextureSet.handle,
+        0U,
+        0U,
+        shadowDepthTexture.handle,
+        error
+    ))
+    {
+        return setupFailure("Shadow texture descriptor write failed: " + error);
+    }
+
+    if (!renderDevice.WriteDescriptorSampler(
+        shadowTextureSet.handle,
+        1U,
+        0U,
+        shadowSampler.handle,
+        error
+    ))
+    {
+        return setupFailure("Shadow sampler descriptor write failed: " + error);
+    }
+
     if (!renderDevice.IsDescriptorSetComplete(cameraSet.handle) ||
         !renderDevice.IsDescriptorSetComplete(objectSet.handle) ||
         !renderDevice.IsDescriptorSetComplete(environmentObjectSet.handle) ||
-        !renderDevice.IsDescriptorSetComplete(lightingSet.handle))
+        !renderDevice.IsDescriptorSetComplete(lightingSet.handle) ||
+        !renderDevice.IsDescriptorSetComplete(shadowCameraSet.handle) ||
+        !renderDevice.IsDescriptorSetComplete(shadowCameraFragmentSet.handle) ||
+        !renderDevice.IsDescriptorSetComplete(shadowTextureSet.handle))
     {
         return setupFailure(
             "Cube camera or object descriptor set is incomplete."
@@ -1001,7 +1281,9 @@ int main()
     pipelineDesc.descriptorSetLayouts = {
         uniformLayout.handle,
         uniformLayout.handle,
-        lightingLayout.handle
+        lightingLayout.handle,
+        shadowFragmentLayout.handle,
+        shadowTextureLayout.handle
     };
 
     const Render::GraphicsPipelineCreateResult pipeline =
@@ -1014,13 +1296,56 @@ int main()
         );
     }
 
+    // The depth-only pipeline writes depth but suppresses all color writes.
+    Render::GraphicsPipelineDesc shadowPipelineDesc{};
+    shadowPipelineDesc.vertexShader = shadowVertexShader.handle;
+    shadowPipelineDesc.fragmentShader = shadowFragmentShader.handle;
+    shadowPipelineDesc.topology = Render::PrimitiveTopology::TriangleList;
+
+    shadowPipelineDesc.vertexInput.strideBytes = sizeof(RuntimeVertex);
+    shadowPipelineDesc.vertexInput.attributes = {
+        {
+            0U,
+            Render::VertexAttributeFormat::Float32x3,
+            static_cast<std::uint32_t>(
+                offsetof(RuntimeVertex, x)
+            )
+        }
+    };
+
+    shadowPipelineDesc.rasterization.polygonMode = Render::PolygonMode::Fill;
+    shadowPipelineDesc.rasterization.cullMode = Render::CullMode::None;
+    shadowPipelineDesc.depthState.testEnable = true;
+    shadowPipelineDesc.depthState.writeEnable = true;
+    shadowPipelineDesc.depthState.compareOperation =
+        Render::CompareOperation::Less;
+    shadowPipelineDesc.colorBlend.enabled = false;
+    shadowPipelineDesc.colorBlend.writeMask = Render::ColorWriteMask::None;
+    shadowPipelineDesc.descriptorSetLayouts = {
+        uniformLayout.handle,
+        uniformLayout.handle
+    };
+
+    const Render::GraphicsPipelineCreateResult shadowPipeline =
+        renderDevice.CreateGraphicsPipeline(shadowPipelineDesc);
+
+    if (!shadowPipeline.Succeeded())
+    {
+        return setupFailure(
+            "Shadow graphics pipeline creation failed: " +
+            shadowPipeline.error
+        );
+    }
+
     // A material binds the shared camera set and the cube's model set.
     Render::MaterialDesc materialDesc{};
     materialDesc.pipeline = pipeline.handle;
     materialDesc.descriptorSets = {
         cameraSet.handle,
         objectSet.handle,
-        lightingSet.handle
+        lightingSet.handle,
+        shadowCameraFragmentSet.handle,
+        shadowTextureSet.handle
     };
 
     auto material = Render::Material::Create(
@@ -1039,7 +1364,9 @@ int main()
     environmentMaterialDesc.descriptorSets = {
         cameraSet.handle,
         environmentObjectSet.handle,
-        lightingSet.handle
+        lightingSet.handle,
+        shadowCameraFragmentSet.handle,
+        shadowTextureSet.handle
     };
 
     auto environmentMaterial = Render::Material::Create(
@@ -1052,6 +1379,46 @@ int main()
     {
         return setupFailure(
             "Environment material creation failed: " + error
+        );
+    }
+
+    Render::MaterialDesc shadowCubeMaterialDesc{};
+    shadowCubeMaterialDesc.pipeline = shadowPipeline.handle;
+    shadowCubeMaterialDesc.descriptorSets = {
+        shadowCameraSet.handle,
+        objectSet.handle
+    };
+
+    auto shadowCubeMaterial = Render::Material::Create(
+        renderDevice,
+        shadowCubeMaterialDesc,
+        error
+    );
+
+    if (!shadowCubeMaterial.has_value())
+    {
+        return setupFailure(
+            "Shadow cube material creation failed: " + error
+        );
+    }
+
+    Render::MaterialDesc shadowEnvironmentMaterialDesc{};
+    shadowEnvironmentMaterialDesc.pipeline = shadowPipeline.handle;
+    shadowEnvironmentMaterialDesc.descriptorSets = {
+        shadowCameraSet.handle,
+        environmentObjectSet.handle
+    };
+
+    auto shadowEnvironmentMaterial = Render::Material::Create(
+        renderDevice,
+        shadowEnvironmentMaterialDesc,
+        error
+    );
+
+    if (!shadowEnvironmentMaterial.has_value())
+    {
+        return setupFailure(
+            "Shadow environment material creation failed: " + error
         );
     }
 
@@ -1133,8 +1500,57 @@ int main()
         );
     }
 
-    // Submit both independent renderables to the scene.
+    Render::RenderableDesc shadowCubeRenderableDesc = renderableDesc;
+    shadowCubeRenderableDesc.material = *shadowCubeMaterial;
+
+    auto shadowCube = Render::Renderable::Create(
+        renderDevice,
+        shadowCubeRenderableDesc,
+        error
+    );
+
+    if (!shadowCube.has_value())
+    {
+        return setupFailure(
+            "Shadow cube renderable creation failed: " + error
+        );
+    }
+
+    Render::RenderableDesc shadowEnvironmentRenderableDesc =
+        environmentRenderableDesc;
+    shadowEnvironmentRenderableDesc.material = *shadowEnvironmentMaterial;
+
+    auto shadowEnvironment = Render::Renderable::Create(
+        renderDevice,
+        shadowEnvironmentRenderableDesc,
+        error
+    );
+
+    if (!shadowEnvironment.has_value())
+    {
+        return setupFailure(
+            "Shadow environment renderable creation failed: " + error
+        );
+    }
+
+    // Submit matching geometry to the shadow and visible scenes.
     Render::Scene scene(renderDevice);
+    Render::Scene shadowScene(renderDevice);
+
+    if (!shadowScene.Submit(*shadowCube, error))
+    {
+        return setupFailure(
+            "Submitting the shadow cube to the shadow scene failed: " + error
+        );
+    }
+
+    if (!shadowScene.Submit(*shadowEnvironment, error))
+    {
+        return setupFailure(
+            "Submitting the shadow environment to the shadow scene failed: " +
+            error
+        );
+    }
 
     if (!scene.Submit(*cube, error))
     {
@@ -1169,6 +1585,52 @@ int main()
     if (!camera.has_value())
     {
         return setupFailure("Perspective camera creation failed: " + error);
+    }
+
+    // Aim an orthographic camera from the directional light toward the
+    // center of the level. Camera-local forward is negative Z.
+    const Math::Vector3 shadowLightDirection =
+        Math::Normalize(lightingSettings.lightDirection);
+
+    if (Math::LengthSquared(shadowLightDirection) <= 1.0e-8F)
+    {
+        return setupFailure("Directional shadow light direction is invalid.");
+    }
+
+    const Math::Vector3 shadowForward = shadowLightDirection * -1.0F;
+
+    const float shadowPitch = std::asin(
+        std::clamp(shadowForward.y, -1.0F, 1.0F)
+    );
+
+    const float shadowYaw = std::atan2(
+        -shadowForward.x,
+        -shadowForward.z
+    );
+
+    Math::CameraDesc shadowCameraDesc{};
+    shadowCameraDesc.transform.position =
+        shadowLightDirection * 32.0F;
+    shadowCameraDesc.transform.rotation =
+        Math::Quaternion::FromEulerRadians({
+            shadowPitch,
+            shadowYaw,
+            0.0F
+        });
+    shadowCameraDesc.projectionType =
+        Math::CameraProjectionType::Orthographic;
+    shadowCameraDesc.orthographicWidth = 42.0F;
+    shadowCameraDesc.orthographicHeight = 42.0F;
+    shadowCameraDesc.nearPlane = 0.1F;
+    shadowCameraDesc.farPlane = 80.0F;
+
+    auto shadowCamera = Math::Camera::Create(shadowCameraDesc, error);
+
+    if (!shadowCamera.has_value())
+    {
+        return setupFailure(
+            "Directional shadow camera creation failed: " + error
+        );
     }
 
     Math::CameraControllerSettings cameraControllerSettings{};
@@ -1210,7 +1672,28 @@ int main()
         0.34F, 0.62F, 0.92F, 1.0F
     };
 
+    Render::FrameRenderDesc shadowFrameDesc{};
+    shadowFrameDesc.renderTarget = shadowRenderTarget.handle;
+    shadowFrameDesc.viewport = {
+        0.0F,
+        0.0F,
+        static_cast<float>(shadowMapExtent),
+        static_cast<float>(shadowMapExtent),
+        0.0F,
+        1.0F
+    };
+    shadowFrameDesc.scissor = {
+        0,
+        0,
+        shadowMapExtent,
+        shadowMapExtent
+    };
+    shadowFrameDesc.clearColorEnabled = false;
+    shadowFrameDesc.clearDepthEnabled = true;
+    shadowFrameDesc.depthClearValue = 1.0F;
+
     Core::LogInfo("3D fly-around test level initialized.");
+    Core::LogInfo("Directional shadow map enabled at 1024 x 1024.");
     Core::LogInfo(
         "Level: green grid ground, blue sky, rotating cube and colored landmarks."
     );
@@ -1403,19 +1886,34 @@ int main()
                 static_cast<float>(elapsedSeconds * 0.55)
             );
 
-        if (!cube->SetTransform(rotatingCubeTransform, error))
+        if (!cube->SetTransform(rotatingCubeTransform, error) ||
+            !shadowCube->SetTransform(rotatingCubeTransform, error))
         {
-            Core::LogError("Cube animation update failed: " + error);
+            Core::LogError(
+                "Cube or shadow transform update failed: " + error
+            );
             exitCode = EXIT_FAILURE;
             break;
         }
 
-        if (!frameRenderer->Render(
-            scene,
-            *camera,
-            frameDesc,
-            error
-        ))
+        const std::array<Render::FrameRenderPass, 2U> renderPasses{{
+            {
+                &shadowScene,
+                &*shadowCamera,
+                shadowFrameDesc,
+                shadowCameraBuffer.handle,
+                0U
+            },
+            {
+                &scene,
+                &*camera,
+                frameDesc,
+                cameraBuffer.handle,
+                0U
+            }
+        }};
+
+        if (!frameRenderer->Render(renderPasses, error))
         {
             if (renderDevice.IsFrameSuspended())
             {

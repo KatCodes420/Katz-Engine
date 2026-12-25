@@ -1612,6 +1612,15 @@ namespace Katz::Render
             };
         }
 
+        if (desc.sampledDepthAttachment &&
+            !desc.depthAttachment.IsValid())
+        {
+            return {
+                {},
+                "A sampled depth attachment requires a valid depth texture."
+            };
+        }
+
         if (desc.depthAttachment.IsValid())
         {
             if (!IsTextureHandleValid(desc.depthAttachment))

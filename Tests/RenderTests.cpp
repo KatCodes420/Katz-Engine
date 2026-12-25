@@ -592,9 +592,20 @@ int main()
     ))
         return EXIT_FAILURE;
 
-    // Create a target with color and depth attachments.
+    RenderTargetDesc sampledDepthWithoutAttachment;
+    sampledDepthWithoutAttachment.colorAttachment = reusedTexture.handle;
+    sampledDepthWithoutAttachment.sampledDepthAttachment = true;
+
+    if (!Check(
+        !device.CreateRenderTarget(sampledDepthWithoutAttachment).Succeeded(),
+        "Sampled depth targets must require a depth attachment."
+    ))
+        return EXIT_FAILURE;
+
+    // Create a target with color and sampled depth attachments.
     renderTargetDesc.colorAttachment = reusedTexture.handle;
     renderTargetDesc.depthAttachment = depthTexture.handle;
+    renderTargetDesc.sampledDepthAttachment = true;
 
     const auto createdRenderTarget =
         device.CreateRenderTarget(renderTargetDesc);
@@ -612,8 +623,9 @@ int main()
     if (!Check(
         storedRenderTargetDesc.has_value() &&
         storedRenderTargetDesc->colorAttachment == reusedTexture.handle &&
-        storedRenderTargetDesc->depthAttachment == depthTexture.handle,
-        "Render target attachment descriptions should be preserved."
+        storedRenderTargetDesc->depthAttachment == depthTexture.handle &&
+        storedRenderTargetDesc->sampledDepthAttachment,
+        "Sampled depth render target descriptions should be preserved."
     ))
         return EXIT_FAILURE;
 
