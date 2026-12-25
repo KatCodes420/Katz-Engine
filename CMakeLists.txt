@@ -30,10 +30,7 @@ function(katz_enable_warnings target)
     endif()
 endfunction()
 
-# --------------------------------------------------
 # Core
-# --------------------------------------------------
-
 add_library(katz_core
     Engine/Core/src/Engine.cpp
     Engine/Core/src/Log.cpp
@@ -42,20 +39,15 @@ add_library(katz_core
 
 add_library(Katz::Core ALIAS katz_core)
 
-target_include_directories(katz_core
-    PUBLIC
-        "${CMAKE_CURRENT_SOURCE_DIR}/Engine/Core/include"
+target_include_directories(katz_core PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/Engine/Core/include"
 )
 
 target_compile_features(katz_core PUBLIC cxx_std_20)
 target_link_libraries(katz_core PUBLIC Threads::Threads)
-
 katz_enable_warnings(katz_core)
 
-# --------------------------------------------------
 # Platform
-# --------------------------------------------------
-
 add_library(katz_platform
     Engine/Platform/src/SystemInfo.cpp
     Engine/Platform/src/Directories.cpp
@@ -64,56 +56,58 @@ add_library(katz_platform
 
 add_library(Katz::Platform ALIAS katz_platform)
 
-target_include_directories(katz_platform
-    PUBLIC
-        "${CMAKE_CURRENT_SOURCE_DIR}/Engine/Platform/include"
+target_include_directories(katz_platform PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/Engine/Platform/include"
 )
 
 target_compile_features(katz_platform PUBLIC cxx_std_20)
 target_link_libraries(katz_platform PUBLIC Threads::Threads)
-
 katz_enable_warnings(katz_platform)
 
-# --------------------------------------------------
 # Resources
-# --------------------------------------------------
-
 add_library(katz_resources
     Engine/Resources/src/ResourceManager.cpp
 )
 
 add_library(Katz::Resources ALIAS katz_resources)
 
-target_include_directories(katz_resources
-    PUBLIC
-        "${CMAKE_CURRENT_SOURCE_DIR}/Engine/Resources/include"
+target_include_directories(katz_resources PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/Engine/Resources/include"
 )
 
 target_compile_features(katz_resources PUBLIC cxx_std_20)
 target_link_libraries(katz_resources PUBLIC Katz::Platform)
-
 katz_enable_warnings(katz_resources)
 
-# --------------------------------------------------
-# Runtime
-# --------------------------------------------------
+# Jobs
+add_library(katz_jobs
+    Engine/Jobs/src/JobSystem.cpp
+)
 
+add_library(Katz::Jobs ALIAS katz_jobs)
+
+target_include_directories(katz_jobs PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/Engine/Jobs/include"
+)
+
+target_compile_features(katz_jobs PUBLIC cxx_std_20)
+target_link_libraries(katz_jobs PUBLIC Threads::Threads)
+katz_enable_warnings(katz_jobs)
+
+# Runtime
 add_executable(katz_engine
     Engine/Runtime/main.cpp
 )
 
-target_link_libraries(katz_engine
-    PRIVATE
-        Katz::Core
-        Katz::Platform
+target_link_libraries(katz_engine PRIVATE
+    Katz::Core
+    Katz::Platform
+    Katz::Jobs
 )
 
 katz_enable_warnings(katz_engine)
 
-# --------------------------------------------------
 # Tests
-# --------------------------------------------------
-
 if(KATZ_BUILD_TESTS)
     include(CTest)
 
@@ -121,7 +115,11 @@ if(KATZ_BUILD_TESTS)
         Tests/CoreTests.cpp
     )
 
-    target_link_libraries(katz_core_tests PRIVATE Katz::Core Katz::Platform)
+    target_link_libraries(katz_core_tests PRIVATE
+        Katz::Core
+        Katz::Platform
+    )
+
     katz_enable_warnings(katz_core_tests)
 
     add_test(
@@ -133,9 +131,8 @@ if(KATZ_BUILD_TESTS)
         Tests/ResourceTests.cpp
     )
 
-    target_link_libraries(katz_resource_tests
-        PRIVATE
-            Katz::Resources
+    target_link_libraries(katz_resource_tests PRIVATE
+        Katz::Resources
     )
 
     katz_enable_warnings(katz_resource_tests)
@@ -143,5 +140,20 @@ if(KATZ_BUILD_TESTS)
     add_test(
         NAME Katz.Resources.FilesystemAndCache
         COMMAND katz_resource_tests
+    )
+
+    add_executable(katz_job_tests
+        Tests/JobSystemTests.cpp
+    )
+
+    target_link_libraries(katz_job_tests PRIVATE
+        Katz::Jobs
+    )
+
+    katz_enable_warnings(katz_job_tests)
+
+    add_test(
+        NAME Katz.Jobs.WorkersAndDependencies
+        COMMAND katz_job_tests
     )
 endif()
