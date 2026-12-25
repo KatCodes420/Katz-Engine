@@ -183,6 +183,18 @@ namespace Katz::Render
             bytesPerPixel = 4U;
             break;
 
+        case TextureFormat::RGBA8_SRGB:
+            format = VK_FORMAT_R8G8B8A8_SRGB;
+            aspect = VK_IMAGE_ASPECT_COLOR_BIT;
+            bytesPerPixel = 4U;
+            break;
+
+        case TextureFormat::BGRA8_SRGB:
+            format = VK_FORMAT_B8G8R8A8_SRGB;
+            aspect = VK_IMAGE_ASPECT_COLOR_BIT;
+            bytesPerPixel = 4U;
+            break;
+
         case TextureFormat::Depth32_Float:
             format = VK_FORMAT_D32_SFLOAT;
             aspect = VK_IMAGE_ASPECT_DEPTH_BIT;
@@ -565,6 +577,129 @@ namespace Katz::Render
             return {
                 {},
                 std::string("Vulkan texture creation failed: ") +
+                    exception.what()
+            };
+        }
+    }
+
+    TextureCreateResult VulkanTextureRegistry::RegisterExternalTexture(
+        const TextureDesc& desc,
+        VkImage externalImage,
+        const VulkanImageDesc& imageDesc,
+        VkImageLayout initialLayout
+    )
+    {
+        if (!IsInitialized())
+        {
+            return {{}, "Vulkan texture registry is not initialized."};
+        }
+
+        if (externalImage == VK_NULL_HANDLE)
+        {
+            return {{}, "Cannot register a null external Vulkan image."};
+        }
+
+        std::uint64_t byteSize = 0U;
+        VkFormat format = VK_FORMAT_UNDEFINED;
+        VkImageAspectFlags aspect = 0U;
+        std::string error;
+
+        if (!GetTextureByteSize(desc, byteSize, format, aspect, error))
+        {
+            return {{}, std::move(error)};
+        }
+
+        if (m_maximumTextureDimension2D != 0U &&
+            (desc.width > m_maximumTextureDimension2D ||
+             desc.height > m_maximumTextureDimension2D))
+        {
+            return {{}, "External texture exceeds the configured dimension limit."};
+        }
+
+        if (m_maximumTextureBytes != 0U &&
+            byteSize > m_maximumTextureBytes)
+        {
+            return {{}, "External texture exceeds the configured device byte limit."};
+        }
+
+        if (aspect != VK_IMAGE_ASPECT_COLOR_BIT)
+        {
+            return {{}, "External texture registration only supports color images."};
+        }
+
+        if (imageDesc.extent.width != desc.width ||
+            imageDesc.extent.height != desc.height ||
+            imageDesc.extent.depth != 1U)
+        {
+            return {{}, "External image extent does not match the texture description."};
+        }
+
+        if (imageDesc.format != format)
+        {
+            return {{}, "External image format does not match the texture description."};
+        }
+
+        if (imageDesc.aspect != aspect)
+        {
+            return {{}, "External image aspect does not match the texture format."};
+        }
+
+        if ((imageDesc.usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) == 0U)
+        {
+            return {{}, "External image must support color attachment usage."};
+        }
+
+        if (m_freeSlots.empty() &&
+            m_slots.size() >=
+                static_cast<std::size_t>(TextureHandle::InvalidIndex))
+        {
+            return {{}, "Vulkan texture handle capacity exhausted."};
+        }
+
+        try
+        {
+            VulkanImage image;
+
+            if (!image.InitializeExternal(
+                *m_context,
+                externalImage,
+                imageDesc,
+                error
+            ))
+            {
+                return {{}, std::move(error)};
+            }
+
+            std::uint32_t index = TextureHandle::InvalidIndex;
+
+            if (!m_freeSlots.empty())
+            {
+                index = m_freeSlots.back();
+                m_freeSlots.pop_back();
+            }
+            else
+            {
+                index = static_cast<std::uint32_t>(m_slots.size());
+                m_slots.emplace_back();
+            }
+
+            TextureSlot& slot = m_slots[index];
+            slot.desc = desc;
+            slot.image = std::move(image);
+            slot.layout = initialLayout;
+            slot.referenceCount = 0U;
+            slot.active = true;
+
+            return {
+                TextureHandle{index, slot.generation},
+                {}
+            };
+        }
+        catch (const std::exception& exception)
+        {
+            return {
+                {},
+                std::string("External Vulkan texture registration failed: ") +
                     exception.what()
             };
         }
@@ -987,6 +1122,24 @@ namespace Katz::Render
         }
 
         return m_slots[handle.index].layout;
+    }
+
+    bool VulkanTextureRegistry::SetCurrentLayout(
+        TextureHandle handle,
+        VkImageLayout layout,
+        std::string& error
+    )
+    {
+        error.clear();
+
+        if (!IsInitialized() || !IsHandleValid(handle))
+        {
+            error = "Cannot update the layout of an invalid or stale Vulkan texture handle.";
+            return false;
+        }
+
+        m_slots[handle.index].layout = layout;
+        return true;
     }
 
     bool VulkanTextureRegistry::AcquireReference(

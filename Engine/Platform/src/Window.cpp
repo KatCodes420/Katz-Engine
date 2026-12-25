@@ -368,6 +368,23 @@ namespace Katz::Platform
         glfwSetInputMode(m_handle, GLFW_CURSOR, glfwMode);
     }
 
+    void Window::SetSize(
+        std::uint32_t width,
+        std::uint32_t height
+    ) noexcept
+    {
+        if (m_handle == nullptr)
+        {
+            return;
+        }
+
+        glfwSetWindowSize(
+            m_handle,
+            static_cast<int>(width),
+            static_cast<int>(height)
+        );
+    }
+
     void Window::SetTitle(std::string_view title)
     {
         if (m_handle == nullptr || title.empty())

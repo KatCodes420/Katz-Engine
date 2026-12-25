@@ -127,7 +127,8 @@ namespace Katz::Render
 
     RenderTargetCreateResult
     VulkanRenderTargetRegistry::CreateRenderTarget(
-        const RenderTargetDesc& desc
+        const RenderTargetDesc& desc,
+        VkImageLayout colorFinalLayout
     )
     {
         if (!IsInitialized())
@@ -320,8 +321,7 @@ namespace Katz::Render
         renderPassDesc.colorLoadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
         renderPassDesc.colorInitialLayout =
             VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-        renderPassDesc.colorFinalLayout =
-            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        renderPassDesc.colorFinalLayout = colorFinalLayout;
 
         if (hasDepth)
         {

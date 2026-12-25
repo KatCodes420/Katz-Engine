@@ -113,6 +113,31 @@ namespace Katz::Render
                 return true;
             }
 
+            if (oldLayout == VK_IMAGE_LAYOUT_PRESENT_SRC_KHR &&
+                newLayout == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL)
+            {
+                info = {
+                    0U,
+                    VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
+                        VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                    VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                    VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT
+                };
+                return true;
+            }
+
+            if (oldLayout == VK_IMAGE_LAYOUT_UNDEFINED &&
+                newLayout == VK_IMAGE_LAYOUT_PRESENT_SRC_KHR)
+            {
+                info = {
+                    0U,
+                    0U,
+                    VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                    VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT
+                };
+                return true;
+            }
+
             if (oldLayout == VK_IMAGE_LAYOUT_UNDEFINED &&
                 newLayout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL)
             {
@@ -228,6 +253,18 @@ namespace Katz::Render
             }
 
             if (oldLayout == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL &&
+                newLayout == VK_IMAGE_LAYOUT_PRESENT_SRC_KHR)
+            {
+                info = {
+                    VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                    0U,
+                    VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                    VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT
+                };
+                return true;
+            }
+
+            if (oldLayout == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL &&
                 newLayout == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL)
             {
                 info = {
@@ -321,8 +358,93 @@ namespace Katz::Render
         m_image = std::exchange(other.m_image, VK_NULL_HANDLE);
         m_memory = std::exchange(other.m_memory, VK_NULL_HANDLE);
         m_view = std::exchange(other.m_view, VK_NULL_HANDLE);
+        m_ownsImage = std::exchange(other.m_ownsImage, false);
         m_desc = other.m_desc;
         other.m_desc = {};
+    }
+
+    bool VulkanImage::InitializeExternal(
+        VulkanContext& context,
+        VkImage externalImage,
+        const VulkanImageDesc& desc,
+        std::string& error
+    )
+    {
+        error.clear();
+
+        if (IsInitialized())
+        {
+            error = "Vulkan image is already initialized.";
+            return false;
+        }
+
+        Shutdown();
+
+        if (!context.IsInitialized())
+        {
+            error = "Cannot wrap an image from an uninitialized Vulkan context.";
+            return false;
+        }
+
+        if (externalImage == VK_NULL_HANDLE)
+        {
+            error = "Cannot wrap a null external Vulkan image.";
+            return false;
+        }
+
+        if (desc.extent.width == 0U ||
+            desc.extent.height == 0U ||
+            desc.extent.depth != 1U)
+        {
+            error = "External Vulkan image dimensions must be nonzero and depth must be one.";
+            return false;
+        }
+
+        if (desc.format == VK_FORMAT_UNDEFINED ||
+            desc.usage == 0U ||
+            desc.aspect == 0U)
+        {
+            error = "External Vulkan image format, usage, and aspect must be valid.";
+            return false;
+        }
+
+        VkImageViewCreateInfo viewInfo{};
+        viewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+        viewInfo.image = externalImage;
+        viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        viewInfo.format = desc.format;
+        viewInfo.components.r = VK_COMPONENT_SWIZZLE_IDENTITY;
+        viewInfo.components.g = VK_COMPONENT_SWIZZLE_IDENTITY;
+        viewInfo.components.b = VK_COMPONENT_SWIZZLE_IDENTITY;
+        viewInfo.components.a = VK_COMPONENT_SWIZZLE_IDENTITY;
+        viewInfo.subresourceRange.aspectMask = desc.aspect;
+        viewInfo.subresourceRange.baseMipLevel = 0U;
+        viewInfo.subresourceRange.levelCount = 1U;
+        viewInfo.subresourceRange.baseArrayLayer = 0U;
+        viewInfo.subresourceRange.layerCount = 1U;
+
+        VkImageView view = VK_NULL_HANDLE;
+        const VkResult result = vkCreateImageView(
+            context.GetDevice(),
+            &viewInfo,
+            nullptr,
+            &view
+        );
+
+        if (result != VK_SUCCESS)
+        {
+            error = ImageVkError("vkCreateImageView(external image)", result);
+            return false;
+        }
+
+        m_context = &context;
+        m_image = externalImage;
+        m_memory = VK_NULL_HANDLE;
+        m_view = view;
+        m_ownsImage = false;
+        m_desc = desc;
+
+        return true;
     }
 
     bool VulkanImage::Initialize(
@@ -520,6 +642,7 @@ namespace Katz::Render
         m_image = image;
         m_memory = memory;
         m_view = view;
+        m_ownsImage = true;
         m_desc = desc;
 
         (void)selectedProperties;
@@ -537,12 +660,12 @@ namespace Katz::Render
                 vkDestroyImageView(device, m_view, nullptr);
             }
 
-            if (m_image != VK_NULL_HANDLE)
+            if (m_ownsImage && m_image != VK_NULL_HANDLE)
             {
                 vkDestroyImage(device, m_image, nullptr);
             }
 
-            if (m_memory != VK_NULL_HANDLE)
+            if (m_ownsImage && m_memory != VK_NULL_HANDLE)
             {
                 vkFreeMemory(device, m_memory, nullptr);
             }
@@ -552,6 +675,7 @@ namespace Katz::Render
         m_image = VK_NULL_HANDLE;
         m_memory = VK_NULL_HANDLE;
         m_view = VK_NULL_HANDLE;
+        m_ownsImage = false;
         m_desc = {};
     }
 
@@ -560,8 +684,8 @@ namespace Katz::Render
         return m_context != nullptr &&
             m_context->IsInitialized() &&
             m_image != VK_NULL_HANDLE &&
-            m_memory != VK_NULL_HANDLE &&
-            m_view != VK_NULL_HANDLE;
+            m_view != VK_NULL_HANDLE &&
+            (!m_ownsImage || m_memory != VK_NULL_HANDLE);
     }
 
     bool VulkanImage::IsCompatibleWith(
@@ -624,6 +748,14 @@ namespace Katz::Render
         if (oldLayout == newLayout)
         {
             error = "Image transition old and new layouts must be different.";
+            return false;
+        }
+
+        if ((oldLayout == VK_IMAGE_LAYOUT_PRESENT_SRC_KHR ||
+             newLayout == VK_IMAGE_LAYOUT_PRESENT_SRC_KHR) &&
+            (m_context == nullptr || !m_context->SupportsPresentation()))
+        {
+            error = "Presentation image layouts require a presentation-capable Vulkan context.";
             return false;
         }
 

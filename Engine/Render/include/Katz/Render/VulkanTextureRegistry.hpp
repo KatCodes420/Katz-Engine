@@ -38,6 +38,13 @@ namespace Katz::Render
             std::span<const std::byte> initialData = {}
         );
 
+        [[nodiscard]] TextureCreateResult RegisterExternalTexture(
+            const TextureDesc& desc,
+            VkImage externalImage,
+            const VulkanImageDesc& imageDesc,
+            VkImageLayout initialLayout = VK_IMAGE_LAYOUT_UNDEFINED
+        );
+
         [[nodiscard]] bool WriteTexture(
             TextureHandle handle,
             std::span<const std::byte> data,
@@ -74,6 +81,12 @@ namespace Katz::Render
         [[nodiscard]] VkImageLayout GetCurrentLayout(
             TextureHandle handle
         ) const noexcept;
+
+        [[nodiscard]] bool SetCurrentLayout(
+            TextureHandle handle,
+            VkImageLayout layout,
+            std::string& error
+        );
 
         // External owners (render targets and descriptor sets) use these
         // methods to prevent destruction of referenced textures.

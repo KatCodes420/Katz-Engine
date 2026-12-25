@@ -161,7 +161,9 @@ namespace Katz::Render
             desc.colorFinalLayout !=
                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL &&
             desc.colorFinalLayout !=
-                VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL)
+                VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL &&
+            desc.colorFinalLayout !=
+                VK_IMAGE_LAYOUT_PRESENT_SRC_KHR)
         {
             error = "Render pass color final layout is not supported.";
             return false;
@@ -287,12 +289,30 @@ namespace Katz::Render
             dependencies[1].dstAccessMask =
                 VK_ACCESS_SHADER_READ_BIT;
         }
-        else
+        else if (desc.colorFinalLayout ==
+            VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL)
         {
             dependencies[1].dstStageMask =
                 VK_PIPELINE_STAGE_TRANSFER_BIT;
             dependencies[1].dstAccessMask =
                 VK_ACCESS_TRANSFER_READ_BIT;
+        }
+        else if (desc.colorFinalLayout ==
+            VK_IMAGE_LAYOUT_PRESENT_SRC_KHR)
+        {
+            dependencies[1].dstStageMask =
+                VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT;
+            dependencies[1].dstAccessMask = 0U;
+        }
+        else
+        {
+            dependencies[1].dstStageMask =
+                VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+            dependencies[1].dstAccessMask =
+                static_cast<VkAccessFlags>(
+                    VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
+                    VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT
+                );
         }
 
         if (hasDepth)
@@ -385,6 +405,11 @@ namespace Katz::Render
     VkFormat VulkanRenderPass::GetColorFormat() const noexcept
     {
         return m_desc.colorFormat;
+    }
+
+    VkImageLayout VulkanRenderPass::GetColorFinalLayout() const noexcept
+    {
+        return m_desc.colorFinalLayout;
     }
 
     VkFormat VulkanRenderPass::GetDepthFormat() const noexcept

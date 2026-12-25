@@ -223,8 +223,33 @@ int main()
     if (!Check(
         renderPass.IsInitialized() &&
         renderPass.HasDepthAttachment() &&
-        renderPass.GetAttachmentCount() == 2U,
-        "Render pass should expose its color and depth attachments."
+        renderPass.GetAttachmentCount() == 2U &&
+        renderPass.GetColorFinalLayout() ==
+            VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+        "Render pass should expose its attachments and default final layout."
+    ))
+    {
+        return EXIT_FAILURE;
+    }
+
+    VulkanRenderPassDesc presentPassDesc{};
+    presentPassDesc.colorFormat = colorImageDesc.format;
+    presentPassDesc.colorFinalLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+
+    VulkanRenderPass presentPass;
+
+    if (!Check(
+        presentPass.Initialize(context, presentPassDesc, error),
+        "Presentation render pass creation should succeed."
+    ))
+    {
+        std::cerr << error << '\n';
+        return EXIT_FAILURE;
+    }
+
+    if (!Check(
+        presentPass.GetColorFinalLayout() == VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+        "Presentation render pass should report PRESENT_SRC_KHR."
     ))
     {
         return EXIT_FAILURE;

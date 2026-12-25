@@ -1046,6 +1046,112 @@ namespace Katz::Render
         return true;
     }
 
+    bool VulkanContext::Present(
+        const VkPresentInfoKHR& presentInfo,
+        VkResult& presentResult,
+        std::string& error
+    )
+    {
+        error.clear();
+        presentResult = VK_ERROR_INITIALIZATION_FAILED;
+
+        if (!IsInitialized() || !SupportsPresentation())
+        {
+            error = "Cannot present through a Vulkan context without presentation support.";
+            return false;
+        }
+
+        if (presentInfo.swapchainCount == 0U ||
+            presentInfo.pSwapchains == nullptr ||
+            presentInfo.pImageIndices == nullptr)
+        {
+            error = "Vulkan presentation requires at least one valid swapchain image.";
+            return false;
+        }
+
+        for (std::uint32_t index = 0U;
+             index < presentInfo.swapchainCount;
+             ++index)
+        {
+            if (presentInfo.pSwapchains[index] == VK_NULL_HANDLE)
+            {
+                error = "Vulkan presentation contains a null swapchain.";
+                return false;
+            }
+        }
+
+        if (presentInfo.waitSemaphoreCount != 0U &&
+            presentInfo.pWaitSemaphores == nullptr)
+        {
+            error = "Vulkan presentation wait semaphore storage is missing.";
+            return false;
+        }
+
+        for (std::uint32_t index = 0U;
+             index < presentInfo.waitSemaphoreCount;
+             ++index)
+        {
+            if (presentInfo.pWaitSemaphores[index] == VK_NULL_HANDLE)
+            {
+                error = "Vulkan presentation contains a null wait semaphore.";
+                return false;
+            }
+        }
+
+        // This mutex also serializes graphics submissions. It is intentionally
+        // shared even when the graphics and presentation queues differ.
+        std::lock_guard<std::mutex> queueLock(m_graphicsQueueMutex);
+
+        if (!IsInitialized() || m_presentQueue == VK_NULL_HANDLE)
+        {
+            error = "Vulkan presentation queue became unavailable.";
+            return false;
+        }
+
+        presentResult = vkQueuePresentKHR(m_presentQueue, &presentInfo);
+
+        if (presentResult == VK_SUCCESS ||
+            presentResult == VK_SUBOPTIMAL_KHR ||
+            presentResult == VK_ERROR_OUT_OF_DATE_KHR)
+        {
+            return true;
+        }
+
+        error = "vkQueuePresentKHR failed with VkResult " +
+            std::to_string(static_cast<int>(presentResult)) + ".";
+        return false;
+    }
+
+    bool VulkanContext::WaitPresentQueueIdle(std::string& error)
+    {
+        error.clear();
+
+        if (!IsInitialized() || !SupportsPresentation())
+        {
+            error = "Cannot wait on an unavailable Vulkan presentation queue.";
+            return false;
+        }
+
+        std::lock_guard<std::mutex> queueLock(m_graphicsQueueMutex);
+
+        if (!IsInitialized() || m_presentQueue == VK_NULL_HANDLE)
+        {
+            error = "Vulkan presentation queue became unavailable before idle wait.";
+            return false;
+        }
+
+        const VkResult result = vkQueueWaitIdle(m_presentQueue);
+
+        if (result != VK_SUCCESS)
+        {
+            error = "vkQueueWaitIdle on the presentation queue failed with VkResult " +
+                std::to_string(static_cast<int>(result)) + ".";
+            return false;
+        }
+
+        return true;
+    }
+
     bool VulkanContext::WaitGraphicsQueueIdle(std::string& error)
     {
         error.clear();

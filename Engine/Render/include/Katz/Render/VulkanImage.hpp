@@ -25,9 +25,9 @@ namespace Katz::Render
         };
     };
 
-    // Owns a 2D Vulkan image, its device memory, and a matching 2D image view.
-    // The VulkanContext must outlive this object.
-    // The caller is responsible for tracking image layouts and GPU usage.
+    // Owns a 2D Vulkan image and its memory, or wraps an externally owned
+    // image while owning only its image view. The VulkanContext must outlive
+    // this object. The caller tracks image layouts and GPU usage.
     class VulkanImage final
     {
     public:
@@ -42,6 +42,16 @@ namespace Katz::Render
 
         [[nodiscard]] bool Initialize(
             VulkanContext& context,
+            const VulkanImageDesc& desc,
+            std::string& error
+        );
+
+        // Wraps an image owned by another resource, such as a swapchain.
+        // This object creates and owns the image view, but never destroys
+        // the supplied VkImage or its memory.
+        [[nodiscard]] bool InitializeExternal(
+            VulkanContext& context,
+            VkImage externalImage,
             const VulkanImageDesc& desc,
             std::string& error
         );
@@ -100,6 +110,8 @@ namespace Katz::Render
         VkImage m_image{VK_NULL_HANDLE};
         VkDeviceMemory m_memory{VK_NULL_HANDLE};
         VkImageView m_view{VK_NULL_HANDLE};
+
+        bool m_ownsImage{false};
 
         VulkanImageDesc m_desc{};
     };

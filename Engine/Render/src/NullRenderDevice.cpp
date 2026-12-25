@@ -390,6 +390,8 @@ namespace Katz::Render
 
                 case TextureFormat::RGBA8_UNorm:
                 case TextureFormat::BGRA8_UNorm:
+                case TextureFormat::RGBA8_SRGB:
+                case TextureFormat::BGRA8_SRGB:
                 case TextureFormat::Depth32_Float:
                     return 4U;
             }

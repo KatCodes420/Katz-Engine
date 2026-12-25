@@ -35,7 +35,9 @@ namespace Katz::Render
         RG8_UNorm,
         RGBA8_UNorm,
         BGRA8_UNorm,
-        Depth32_Float
+        Depth32_Float,
+        RGBA8_SRGB,
+        BGRA8_SRGB
     };
 
     enum class SamplerFilter : std::uint8_t

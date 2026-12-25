@@ -130,6 +130,7 @@ namespace Katz::Platform
         [[nodiscard]] CursorDelta ConsumeCursorDelta() noexcept;
         void SetCursorMode(CursorMode mode) noexcept;
 
+        void SetSize(std::uint32_t width, std::uint32_t height) noexcept;
         void SetTitle(std::string_view title);
 
         // Opaque GLFW handle for integrations such as Vulkan surface creation.

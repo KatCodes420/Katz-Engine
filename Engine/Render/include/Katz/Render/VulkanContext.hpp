@@ -87,6 +87,14 @@ namespace Katz::Render
             std::string& error
         );
 
+        [[nodiscard]] bool Present(
+            const VkPresentInfoKHR& presentInfo,
+            VkResult& presentResult,
+            std::string& error
+        );
+
+        [[nodiscard]] bool WaitPresentQueueIdle(std::string& error);
+
         [[nodiscard]] bool WaitGraphicsQueueIdle(std::string& error);
 
     private:

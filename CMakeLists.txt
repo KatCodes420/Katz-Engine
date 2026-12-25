@@ -162,6 +162,7 @@ katz_enable_warnings(katz_render)
 if(KATZ_ENABLE_VULKAN)
     add_library(katz_vulkan
         Engine/Render/src/VulkanContext.cpp
+        Engine/Render/src/VulkanSwapchain.cpp
         Engine/Render/src/VulkanCommand.cpp
         Engine/Render/src/VulkanBuffer.cpp
         Engine/Render/src/VulkanBufferRegistry.cpp
@@ -194,6 +195,8 @@ if(KATZ_ENABLE_VULKAN)
         PUBLIC
             Katz::Render
             Vulkan::Vulkan
+        PRIVATE
+            Katz::Platform
     )
 
     katz_enable_warnings(katz_vulkan)
@@ -381,6 +384,53 @@ if(KATZ_BUILD_TESTS)
             Katz.Render.VulkanSurface
             PROPERTIES SKIP_RETURN_CODE 77
         )
+
+
+        add_executable(katz_vulkan_swapchain_tests
+            Tests/VulkanSwapchainTests.cpp
+        )
+
+        target_link_libraries(katz_vulkan_swapchain_tests
+            PRIVATE
+                Katz::Vulkan
+                Katz::Platform
+        )
+
+        katz_enable_warnings(katz_vulkan_swapchain_tests)
+
+        add_test(
+            NAME Katz.Render.VulkanSwapchain
+            COMMAND katz_vulkan_swapchain_tests
+        )
+
+        set_tests_properties(
+            Katz.Render.VulkanSwapchain
+            PROPERTIES SKIP_RETURN_CODE 77
+        )
+
+
+        add_executable(katz_vulkan_window_render_tests
+            Tests/VulkanWindowRenderTests.cpp
+        )
+
+        target_link_libraries(katz_vulkan_window_render_tests
+            PRIVATE
+                Katz::Vulkan
+                Katz::Platform
+        )
+
+        katz_enable_warnings(katz_vulkan_window_render_tests)
+
+        add_test(
+            NAME Katz.Render.VulkanWindowPresentation
+            COMMAND katz_vulkan_window_render_tests
+        )
+
+        set_tests_properties(
+            Katz.Render.VulkanWindowPresentation
+            PROPERTIES SKIP_RETURN_CODE 77
+        )
+
 
         add_executable(katz_vulkan_tests
             Tests/VulkanContextTests.cpp

@@ -10,9 +10,16 @@
 #include <Katz/Render/VulkanContext.hpp>
 #include <Katz/Render/VulkanSamplerRegistry.hpp>
 #include <Katz/Render/VulkanDescriptorRegistry.hpp>
+#include <Katz/Render/VulkanSwapchain.hpp>
 
 #include <cstdint>
+#include <limits>
 #include <vector>
+
+namespace Katz::Platform
+{
+    class Window;
+}
 
 namespace Katz::Render
 {
@@ -30,6 +37,13 @@ namespace Katz::Render
             std::string& error
         ) override;
 
+        // Borrows the window. It must remain valid until this device shuts down.
+        bool InitializeForWindow(
+            const RenderDeviceDesc& desc,
+            Katz::Platform::Window& window,
+            std::string& error
+        );
+
         void Shutdown() override;
 
         [[nodiscard]] bool IsInitialized() const noexcept override;
@@ -43,6 +57,11 @@ namespace Katz::Render
         bool AbortFrame(std::string& error) override;
 
         [[nodiscard]] std::uint64_t FrameIndex() const noexcept override;
+
+        [[nodiscard]] RenderTargetHandle
+        GetCurrentBackbufferRenderTarget() const noexcept;
+
+        [[nodiscard]] VkExtent2D GetSwapchainExtent() const noexcept;
 
         [[nodiscard]] RenderFrameStats GetLastFrameStats() const noexcept override;
 
@@ -308,11 +327,55 @@ namespace Katz::Render
         ) const noexcept override;
 
     private:
+        struct TextureLayoutSnapshot final
+        {
+            TextureHandle texture{};
+            VkImageLayout layout{VK_IMAGE_LAYOUT_UNDEFINED};
+        };
+
+        [[nodiscard]] bool InitializeInternal(
+            const RenderDeviceDesc& desc,
+            const VulkanContextDesc& contextDesc,
+            Katz::Platform::Window* window,
+            std::string& error
+        );
+
+        [[nodiscard]] bool InitializeSwapchainResources(
+            std::string& error
+        );
+        [[nodiscard]] bool DestroySwapchainResources(
+            std::string& error
+        );
+        [[nodiscard]] bool RecreateSwapchain(std::string& error);
+
         [[nodiscard]] bool RecordCommandCount(std::string& error);
         [[nodiscard]] bool AreDescriptorSetsBoundForPipeline() const;
+        [[nodiscard]] bool CaptureFrameTextureLayout(
+            TextureHandle texture,
+            std::string& error
+        );
+        [[nodiscard]] bool RestoreFrameTextureLayouts(std::string& error);
+        [[nodiscard]] bool EndActiveRenderPass(std::string& error);
+        [[nodiscard]] bool EnsureAcquiredImagePresentLayout(
+            std::string& error
+        );
+        [[nodiscard]] bool PresentAcquiredImage(std::string& error);
+        [[nodiscard]] bool ReleaseAcquiredImageAfterAbort(
+            std::string& error
+        );
         void ResetRenderState() noexcept;
 
         VulkanContext m_context;
+        VulkanSwapchain m_swapchain;
+        VulkanSemaphore m_imageAvailableSemaphore;
+        VulkanSemaphore m_renderFinishedSemaphore;
+        Katz::Platform::Window* m_window{nullptr};
+        std::vector<TextureHandle> m_swapchainTextures;
+        std::vector<RenderTargetHandle> m_swapchainRenderTargets;
+        std::uint32_t m_currentSwapchainImageIndex{
+            std::numeric_limits<std::uint32_t>::max()
+        };
+
         VulkanCommandPool m_commandPool;
         std::vector<VkCommandBuffer> m_commandBuffers;
         VulkanFence m_frameFence;
@@ -333,6 +396,7 @@ namespace Katz::Render
         RenderTargetHandle m_boundRenderTarget{};
         GraphicsPipelineHandle m_boundGraphicsPipeline{};
         std::vector<DescriptorSetHandle> m_boundDescriptorSets;
+        std::vector<TextureLayoutSnapshot> m_frameLayoutSnapshots;
 
         BufferHandle m_boundVertexBuffer{};
         std::uint64_t m_boundVertexBufferOffset{0U};
@@ -342,6 +406,10 @@ namespace Katz::Render
         IndexType m_boundIndexType{IndexType::UInt16};
 
         bool m_renderPassActive{false};
+        bool m_windowed{false};
+        bool m_swapchainImageAcquired{false};
+        bool m_frameSubmittedNeedsPresent{false};
+        bool m_swapchainRecreatePending{false};
 
         bool m_initialized{false};
         bool m_frameActive{false};

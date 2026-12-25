@@ -40,7 +40,9 @@ namespace Katz::Render
         [[nodiscard]] bool IsInitialized() const noexcept;
 
         [[nodiscard]] RenderTargetCreateResult CreateRenderTarget(
-            const RenderTargetDesc& desc
+            const RenderTargetDesc& desc,
+            VkImageLayout colorFinalLayout =
+                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
         );
 
         [[nodiscard]] bool DestroyRenderTarget(

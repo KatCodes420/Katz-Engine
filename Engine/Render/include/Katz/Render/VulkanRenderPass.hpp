@@ -56,6 +56,7 @@ namespace Katz::Render
         [[nodiscard]] VkRenderPass GetHandle() const noexcept;
 
         [[nodiscard]] VkFormat GetColorFormat() const noexcept;
+        [[nodiscard]] VkImageLayout GetColorFinalLayout() const noexcept;
         [[nodiscard]] VkFormat GetDepthFormat() const noexcept;
         [[nodiscard]] bool HasDepthAttachment() const noexcept;
 
