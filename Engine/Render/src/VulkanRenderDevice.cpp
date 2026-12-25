@@ -106,6 +106,17 @@ namespace Katz::Render
             return false;
         }
 
+        if (!m_textures.Initialize(
+            m_context,
+            desc.maximumTextureBytes,
+            desc.maximumTextureDimension2D,
+            error
+        ))
+        {
+            Shutdown();
+            return false;
+        }
+
         m_desc = desc;
         m_frameIndex = 0U;
         m_recordingStats = {};
@@ -134,6 +145,7 @@ namespace Katz::Render
         m_commandBuffers.clear();
 
         m_frameFence.Shutdown();
+        m_textures.Shutdown();
         m_shaders.Shutdown();
         m_buffers.Shutdown();
         m_context.Shutdown();
@@ -152,7 +164,8 @@ namespace Katz::Render
             m_commandPool.IsInitialized() &&
             m_frameFence.IsInitialized() &&
             m_buffers.IsInitialized() &&
-            m_shaders.IsInitialized();
+            m_shaders.IsInitialized() &&
+            m_textures.IsInitialized();
     }
 
     RenderBackend VulkanRenderDevice::GetBackend() const noexcept
@@ -800,29 +813,86 @@ namespace Katz::Render
         return std::nullopt;
     }
 
-    TextureCreateResult VulkanRenderDevice::CreateTexture(const TextureDesc&, std::span<const std::byte>)
+    TextureCreateResult VulkanRenderDevice::CreateTexture(
+        const TextureDesc& desc,
+        std::span<const std::byte> initialData
+    )
     {
-        return UnsupportedCreate<TextureCreateResult>("CreateTexture");
+        if (!IsInitialized())
+        {
+            return {{}, "Cannot create a texture before Vulkan device initialization."};
+        }
+
+        if (m_frameActive || m_submissionPending)
+        {
+            return {{}, "Cannot create a texture while a frame is active or pending."};
+        }
+
+        return m_textures.CreateTexture(desc, initialData);
     }
 
-    bool VulkanRenderDevice::WriteTexture(TextureHandle, std::span<const std::byte>, std::string& error)
+    bool VulkanRenderDevice::WriteTexture(
+        TextureHandle handle,
+        std::span<const std::byte> data,
+        std::string& error
+    )
     {
-        return Unsupported(error, "WriteTexture");
+        error.clear();
+
+        if (!IsInitialized())
+        {
+            error = "Cannot write a texture before Vulkan device initialization.";
+            return false;
+        }
+
+        if (m_frameActive || m_submissionPending)
+        {
+            error = "Cannot update a texture while a frame is active or pending.";
+            return false;
+        }
+
+        return m_textures.WriteTexture(handle, data, error);
     }
 
-    bool VulkanRenderDevice::DestroyTexture(TextureHandle, std::string& error)
+    bool VulkanRenderDevice::DestroyTexture(
+        TextureHandle handle,
+        std::string& error
+    )
     {
-        return Unsupported(error, "DestroyTexture");
+        error.clear();
+
+        if (!IsInitialized())
+        {
+            error = "Cannot destroy a texture before Vulkan device initialization.";
+            return false;
+        }
+
+        if (m_frameActive || m_submissionPending)
+        {
+            error = "Cannot destroy a texture while a frame is active or pending.";
+            return false;
+        }
+
+        return m_textures.DestroyTexture(handle, error);
     }
 
-    bool VulkanRenderDevice::IsTextureValid(TextureHandle) const noexcept
+    bool VulkanRenderDevice::IsTextureValid(
+        TextureHandle handle
+    ) const noexcept
     {
-        return false;
+        return IsInitialized() && m_textures.IsTextureValid(handle);
     }
 
-    std::optional<TextureDesc> VulkanRenderDevice::GetTextureDesc(TextureHandle) const noexcept
+    std::optional<TextureDesc> VulkanRenderDevice::GetTextureDesc(
+        TextureHandle handle
+    ) const noexcept
     {
-        return std::nullopt;
+        if (!IsInitialized())
+        {
+            return std::nullopt;
+        }
+
+        return m_textures.GetTextureDesc(handle);
     }
 
 }
