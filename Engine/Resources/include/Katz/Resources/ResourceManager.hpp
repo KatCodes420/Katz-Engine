@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Katz/Platform/FileSystem.hpp>
+#include <Katz/Jobs/JobSystem.hpp>
 
 #include <cstdint>
 #include <limits>
@@ -56,6 +57,13 @@ namespace Katz::Resources
     {
     public:
         explicit ResourceManager(Platform::FileSystem& fileSystem);
+
+        // The ResourceManager and its FileSystem must remain alive
+        // until this returned job has completed.
+        [[nodiscard]] Jobs::Job<ResourceLoadResult> LoadAsync(
+            Jobs::JobSystem& jobSystem,
+            std::string virtualPath
+        );
 
         [[nodiscard]] ResourceLoadResult Load(
             std::string_view virtualPath

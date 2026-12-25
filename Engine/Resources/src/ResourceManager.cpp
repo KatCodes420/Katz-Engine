@@ -13,6 +13,19 @@ namespace Katz::Resources
     {
     }
 
+    Jobs::Job<ResourceLoadResult> ResourceManager::LoadAsync(
+        Jobs::JobSystem& jobSystem,
+        std::string virtualPath
+    )
+    {
+        return jobSystem.Submit(
+            [this, path = std::move(virtualPath)]
+            {
+                return Load(path);
+            }
+        );
+    }
+
     bool ResourceManager::IsHandleValidLocked(
         ResourceHandle handle
     ) const noexcept

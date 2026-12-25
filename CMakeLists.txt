@@ -86,6 +86,8 @@ add_library(katz_jobs
 
 add_library(Katz::Jobs ALIAS katz_jobs)
 
+target_link_libraries(katz_resources PUBLIC Katz::Jobs)
+
 target_include_directories(katz_jobs PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/Engine/Jobs/include"
 )

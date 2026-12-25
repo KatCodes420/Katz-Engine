@@ -1,4 +1,5 @@
 #include <Katz/Platform/FileSystem.hpp>
+#include <Katz/Jobs/JobSystem.hpp>
 #include <Katz/Resources/ResourceManager.hpp>
 
 #include <chrono>
@@ -183,6 +184,63 @@ int main()
 
     // Resource manager.
     ResourceManager resourceManager(fileSystem);
+
+    // Asynchronous resource loading.
+    // Declare the manager before the job system so the job system
+    // shuts down first if an earlier test assertion fails.
+    ResourceManager asyncResourceManager(fileSystem);
+    Katz::Jobs::JobSystem asyncJobs(2);
+
+    auto asyncFirstJob = asyncResourceManager.LoadAsync(
+        asyncJobs,
+        "project://Assets/hello.txt"
+    );
+
+    auto asyncSecondJob = asyncResourceManager.LoadAsync(
+        asyncJobs,
+        "PROJECT://Assets/hello.txt"
+    );
+
+    const auto asyncFirstResult = asyncFirstJob.Get();
+    const auto asyncSecondResult = asyncSecondJob.Get();
+
+    if (!Check(
+        asyncFirstResult.Succeeded() &&
+        asyncSecondResult.Succeeded(),
+        "Asynchronous resource loading should succeed."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        asyncFirstResult.handle == asyncSecondResult.handle,
+        "Concurrent loads of the same asset should share a handle."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        asyncResourceManager.LoadedCount() == 1U,
+        "Concurrent requests should not duplicate cached resources."
+    ))
+        return EXIT_FAILURE;
+
+    auto asyncMissingJob = asyncResourceManager.LoadAsync(
+        asyncJobs,
+        "project://Assets/does-not-exist.bin"
+    );
+
+    const auto asyncMissingResult = asyncMissingJob.Get();
+
+    if (!Check(
+        !asyncMissingResult.Succeeded() &&
+        !asyncMissingResult.error.empty(),
+        "Failed asynchronous loads should return an error."
+    ))
+        return EXIT_FAILURE;
+
+    asyncJobs.WaitIdle();
+    asyncJobs.Shutdown();
+    asyncResourceManager.Clear();
+
 
     const auto loaded =
         resourceManager.Load("project://Assets/hello.txt");
