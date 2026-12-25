@@ -523,6 +523,14 @@ if(KATZ_BUILD_TESTS)
             "${KATZ_VULKAN_TEST_SHADER_DIR}/textured_mesh.vert.spv"
         )
 
+        set(KATZ_VULKAN_DEPTH_VERTEX_SPIRV
+            "${KATZ_VULKAN_TEST_SHADER_DIR}/depth_triangle.vert.spv"
+        )
+
+        set(KATZ_VULKAN_DEPTH_FRAGMENT_SPIRV
+            "${KATZ_VULKAN_TEST_SHADER_DIR}/depth_triangle.frag.spv"
+        )
+
         add_custom_command(
             OUTPUT "${KATZ_VULKAN_VERTEX_SPIRV}"
             COMMAND ${CMAKE_COMMAND} -E make_directory
@@ -607,6 +615,34 @@ if(KATZ_BUILD_TESTS)
             VERBATIM
         )
 
+        add_custom_command(
+            OUTPUT "${KATZ_VULKAN_DEPTH_VERTEX_SPIRV}"
+            COMMAND ${CMAKE_COMMAND} -E make_directory
+                "${KATZ_VULKAN_TEST_SHADER_DIR}"
+            COMMAND "${KATZ_GLSLANG_VALIDATOR}"
+                --target-env vulkan1.2
+                -V
+                "${CMAKE_CURRENT_SOURCE_DIR}/Tests/Shaders/depth_triangle.vert"
+                -o "${KATZ_VULKAN_DEPTH_VERTEX_SPIRV}"
+            DEPENDS
+                "${CMAKE_CURRENT_SOURCE_DIR}/Tests/Shaders/depth_triangle.vert"
+            VERBATIM
+        )
+
+        add_custom_command(
+            OUTPUT "${KATZ_VULKAN_DEPTH_FRAGMENT_SPIRV}"
+            COMMAND ${CMAKE_COMMAND} -E make_directory
+                "${KATZ_VULKAN_TEST_SHADER_DIR}"
+            COMMAND "${KATZ_GLSLANG_VALIDATOR}"
+                --target-env vulkan1.2
+                -V
+                "${CMAKE_CURRENT_SOURCE_DIR}/Tests/Shaders/depth_triangle.frag"
+                -o "${KATZ_VULKAN_DEPTH_FRAGMENT_SPIRV}"
+            DEPENDS
+                "${CMAKE_CURRENT_SOURCE_DIR}/Tests/Shaders/depth_triangle.frag"
+            VERBATIM
+        )
+
         add_custom_target(katz_vulkan_test_shaders
             DEPENDS
                 "${KATZ_VULKAN_VERTEX_SPIRV}"
@@ -615,6 +651,8 @@ if(KATZ_BUILD_TESTS)
                 "${KATZ_VULKAN_TEXTURED_VERTEX_SPIRV}"
                 "${KATZ_VULKAN_TEXTURED_FRAGMENT_SPIRV}"
                 "${KATZ_VULKAN_TEXTURED_MESH_VERTEX_SPIRV}"
+                "${KATZ_VULKAN_DEPTH_VERTEX_SPIRV}"
+                "${KATZ_VULKAN_DEPTH_FRAGMENT_SPIRV}"
         )
 
 
@@ -834,6 +872,32 @@ if(KATZ_BUILD_TESTS)
         add_test(
             NAME Katz.Render.VulkanTexturedRenderable
             COMMAND katz_vulkan_textured_renderable_tests
+        )
+
+        add_executable(katz_vulkan_depth_testing_tests
+            Tests/VulkanDepthTestingTests.cpp
+        )
+
+        add_dependencies(
+            katz_vulkan_depth_testing_tests
+            katz_vulkan_test_shaders
+        )
+
+        target_link_libraries(katz_vulkan_depth_testing_tests
+            PRIVATE
+                Katz::Vulkan
+        )
+
+        target_compile_definitions(katz_vulkan_depth_testing_tests
+            PRIVATE
+                KATZ_TEST_SHADER_DIR="${KATZ_VULKAN_TEST_SHADER_DIR}"
+        )
+
+        katz_enable_warnings(katz_vulkan_depth_testing_tests)
+
+        add_test(
+            NAME Katz.Render.VulkanDepthTesting
+            COMMAND katz_vulkan_depth_testing_tests
         )
     endif()
 
