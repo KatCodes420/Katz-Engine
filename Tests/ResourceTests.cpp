@@ -606,7 +606,7 @@ int main()
     ))
         return EXIT_FAILURE;
 
-    const auto updatedResource =
+    auto updatedResource =
         reloadManager.Get(reloadLoad.handle);
 
     if (!Check(
