@@ -41,6 +41,10 @@ int main()
     using Katz::Render::PrimitiveTopology;
     using Katz::Render::IndexType;
     using Katz::Render::RenderTargetDesc;
+    using Katz::Render::PolygonMode;
+    using Katz::Render::CullMode;
+    using Katz::Render::FrontFace;
+    using Katz::Render::CompareOperation;
     using Katz::Render::VertexAttributeDesc;
     using Katz::Render::VertexAttributeFormat;
     using Katz::Render::VertexInputLayout;
@@ -916,6 +920,15 @@ int main()
         }
     };
 
+    pipelineDesc.rasterization.polygonMode = PolygonMode::Line;
+    pipelineDesc.rasterization.cullMode = CullMode::Back;
+    pipelineDesc.rasterization.frontFace = FrontFace::Clockwise;
+
+    pipelineDesc.depthState.testEnable = true;
+    pipelineDesc.depthState.writeEnable = true;
+    pipelineDesc.depthState.compareOperation =
+        CompareOperation::GreaterOrEqual;
+
     GraphicsPipelineDesc invalidVertexPipeline = pipelineDesc;
     invalidVertexPipeline.vertexShader = secondShader.handle;
     invalidVertexPipeline.fragmentShader = vertexPipelineShader.handle;
@@ -942,6 +955,46 @@ int main()
     if (!Check(
         !device.CreateGraphicsPipeline(invalidTopologyPipeline).Succeeded(),
         "Unsupported primitive topologies must be rejected."
+    ))
+        return EXIT_FAILURE;
+
+    GraphicsPipelineDesc invalidPolygonModePipeline = pipelineDesc;
+    invalidPolygonModePipeline.rasterization.polygonMode =
+        static_cast<PolygonMode>(255U);
+
+    if (!Check(
+        !device.CreateGraphicsPipeline(invalidPolygonModePipeline).Succeeded(),
+        "Unsupported polygon modes must be rejected."
+    ))
+        return EXIT_FAILURE;
+
+    GraphicsPipelineDesc invalidCullModePipeline = pipelineDesc;
+    invalidCullModePipeline.rasterization.cullMode =
+        static_cast<CullMode>(255U);
+
+    if (!Check(
+        !device.CreateGraphicsPipeline(invalidCullModePipeline).Succeeded(),
+        "Unsupported cull modes must be rejected."
+    ))
+        return EXIT_FAILURE;
+
+    GraphicsPipelineDesc invalidFrontFacePipeline = pipelineDesc;
+    invalidFrontFacePipeline.rasterization.frontFace =
+        static_cast<FrontFace>(255U);
+
+    if (!Check(
+        !device.CreateGraphicsPipeline(invalidFrontFacePipeline).Succeeded(),
+        "Unsupported front-face winding values must be rejected."
+    ))
+        return EXIT_FAILURE;
+
+    GraphicsPipelineDesc invalidDepthComparePipeline = pipelineDesc;
+    invalidDepthComparePipeline.depthState.compareOperation =
+        static_cast<CompareOperation>(255U);
+
+    if (!Check(
+        !device.CreateGraphicsPipeline(invalidDepthComparePipeline).Succeeded(),
+        "Unsupported depth comparison operations must be rejected."
     ))
         return EXIT_FAILURE;
 
@@ -1049,13 +1102,24 @@ int main()
         storedPipelineDescription->vertexInput.attributes[1].location == 1U &&
         storedPipelineDescription->vertexInput.attributes[1].format ==
             VertexAttributeFormat::Float32x2 &&
-        storedPipelineDescription->vertexInput.attributes[1].offsetBytes == 12U,
-        "Graphics pipeline description and vertex input layout should be preserved."
+        storedPipelineDescription->vertexInput.attributes[1].offsetBytes == 12U &&
+        storedPipelineDescription->rasterization.polygonMode ==
+            PolygonMode::Line &&
+        storedPipelineDescription->rasterization.cullMode ==
+            CullMode::Back &&
+        storedPipelineDescription->rasterization.frontFace ==
+            FrontFace::Clockwise &&
+        storedPipelineDescription->depthState.testEnable &&
+        storedPipelineDescription->depthState.writeEnable &&
+        storedPipelineDescription->depthState.compareOperation ==
+            CompareOperation::GreaterOrEqual,
+        "Pipeline vertex input, rasterization, and depth state should be preserved."
     ))
         return EXIT_FAILURE;
 
     GraphicsPipelineDesc secondPipelineDesc = pipelineDesc;
     secondPipelineDesc.topology = PrimitiveTopology::LineList;
+    secondPipelineDesc.depthState = {};
 
     const auto secondPipeline =
         device.CreateGraphicsPipeline(secondPipelineDesc);
@@ -1547,6 +1611,24 @@ int main()
         return EXIT_FAILURE;
 
     if (!Check(
+        device.BindGraphicsPipeline(reusedPipeline.handle, error),
+        "Depth-enabled pipeline binding should succeed before compatibility validation."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !device.Draw(1U, 1U, 0U, 0U, error),
+        "Depth-enabled draws must fail on color-only render targets."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        device.BindGraphicsPipeline(secondPipeline.handle, error),
+        "Depth-disabled pipeline should be restored for the color-only target."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
         !device.ClearDepth(1.0F, error),
         "Depth clears must fail for color-only render targets."
     ))
@@ -1578,7 +1660,7 @@ int main()
     const auto secondFrameStats = device.GetLastFrameStats();
 
     if (!Check(
-        secondFrameStats.commandCount == 5U &&
+        secondFrameStats.commandCount == 7U &&
         secondFrameStats.drawCallCount == 1U &&
         secondFrameStats.indexedDrawCallCount == 1U &&
         secondFrameStats.clearCallCount == 0U,

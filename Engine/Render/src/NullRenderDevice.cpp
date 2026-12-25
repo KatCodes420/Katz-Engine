@@ -43,6 +43,65 @@ namespace Katz::Render
             return false;
         }
 
+        bool IsValidPolygonMode(PolygonMode mode) noexcept
+        {
+            switch (mode)
+            {
+                case PolygonMode::Fill:
+                case PolygonMode::Line:
+                case PolygonMode::Point:
+                    return true;
+            }
+
+            return false;
+        }
+
+        bool IsValidCullMode(CullMode mode) noexcept
+        {
+            switch (mode)
+            {
+                case CullMode::None:
+                case CullMode::Front:
+                case CullMode::Back:
+                case CullMode::FrontAndBack:
+                    return true;
+            }
+
+            return false;
+        }
+
+        bool IsValidFrontFace(FrontFace frontFace) noexcept
+        {
+            switch (frontFace)
+            {
+                case FrontFace::CounterClockwise:
+                case FrontFace::Clockwise:
+                    return true;
+            }
+
+            return false;
+        }
+
+        bool IsValidCompareOperation(
+            CompareOperation operation
+        ) noexcept
+        {
+            switch (operation)
+            {
+                case CompareOperation::Never:
+                case CompareOperation::Less:
+                case CompareOperation::Equal:
+                case CompareOperation::LessOrEqual:
+                case CompareOperation::Greater:
+                case CompareOperation::NotEqual:
+                case CompareOperation::GreaterOrEqual:
+                case CompareOperation::Always:
+                    return true;
+            }
+
+            return false;
+        }
+
         bool IsValidShaderStage(ShaderStage stage) noexcept
         {
             switch (stage)
@@ -750,6 +809,20 @@ namespace Katz::Render
             return false;
         }
 
+        const GraphicsPipelineDesc& activePipelineDesc =
+            m_graphicsPipelines[m_boundGraphicsPipeline.index].desc;
+
+        const RenderTargetDesc& activeTargetDesc =
+            m_renderTargets[m_boundRenderTarget.index].desc;
+
+        if ((activePipelineDesc.depthState.testEnable ||
+             activePipelineDesc.depthState.writeEnable) &&
+            !activeTargetDesc.depthAttachment.IsValid())
+        {
+            error = "Depth-enabled pipeline requires a depth attachment.";
+            return false;
+        }
+
         if (!IsHandleValid(m_boundVertexBuffer))
         {
             error = "Draw requires a valid bound vertex buffer.";
@@ -856,6 +929,20 @@ namespace Katz::Render
             !m_hasViewport || !m_hasScissor)
         {
             error = "Indexed draw requires a bound render target, viewport and scissor.";
+            return false;
+        }
+
+        const GraphicsPipelineDesc& activePipelineDesc =
+            m_graphicsPipelines[m_boundGraphicsPipeline.index].desc;
+
+        const RenderTargetDesc& activeTargetDesc =
+            m_renderTargets[m_boundRenderTarget.index].desc;
+
+        if ((activePipelineDesc.depthState.testEnable ||
+             activePipelineDesc.depthState.writeEnable) &&
+            !activeTargetDesc.depthAttachment.IsValid())
+        {
+            error = "Depth-enabled pipeline requires a depth attachment.";
             return false;
         }
 
@@ -1862,6 +1949,26 @@ namespace Katz::Render
         if (!IsValidPrimitiveTopology(desc.topology))
         {
             return {{}, "Unsupported graphics pipeline topology."};
+        }
+
+        if (!IsValidPolygonMode(desc.rasterization.polygonMode) ||
+            !IsValidCullMode(desc.rasterization.cullMode) ||
+            !IsValidFrontFace(desc.rasterization.frontFace))
+        {
+            return {
+                {},
+                "Graphics pipeline contains invalid rasterization state."
+            };
+        }
+
+        if (!IsValidCompareOperation(
+            desc.depthState.compareOperation
+        ))
+        {
+            return {
+                {},
+                "Graphics pipeline contains an invalid depth comparison operation."
+            };
         }
 
         if (!IsValidVertexInputLayout(desc.vertexInput))

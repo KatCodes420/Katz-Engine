@@ -60,6 +60,54 @@ namespace Katz::Render
         TriangleStrip
     };
 
+
+    enum class PolygonMode : std::uint8_t
+    {
+        Fill,
+        Line,
+        Point
+    };
+
+    enum class CullMode : std::uint8_t
+    {
+        None,
+        Front,
+        Back,
+        FrontAndBack
+    };
+
+    enum class FrontFace : std::uint8_t
+    {
+        CounterClockwise,
+        Clockwise
+    };
+
+    enum class CompareOperation : std::uint8_t
+    {
+        Never,
+        Less,
+        Equal,
+        LessOrEqual,
+        Greater,
+        NotEqual,
+        GreaterOrEqual,
+        Always
+    };
+
+    struct RasterizationState final
+    {
+        PolygonMode polygonMode{PolygonMode::Fill};
+        CullMode cullMode{CullMode::None};
+        FrontFace frontFace{FrontFace::CounterClockwise};
+    };
+
+    struct DepthState final
+    {
+        bool testEnable{false};
+        bool writeEnable{false};
+        CompareOperation compareOperation{CompareOperation::Less};
+    };
+
     enum class ShaderStage : std::uint8_t
     {
         Vertex,
@@ -246,6 +294,8 @@ namespace Katz::Render
         ShaderHandle fragmentShader{};
         PrimitiveTopology topology{PrimitiveTopology::TriangleList};
         VertexInputLayout vertexInput{};
+        RasterizationState rasterization{};
+        DepthState depthState{};
     };
 
     struct RenderTargetDesc final
