@@ -44,6 +44,12 @@ namespace Katz::Render
             std::string& error
         );
 
+        [[nodiscard]] bool ReadTexture(
+            TextureHandle handle,
+            std::span<std::byte> output,
+            std::string& error
+        );
+
         [[nodiscard]] bool DestroyTexture(
             TextureHandle handle,
             std::string& error

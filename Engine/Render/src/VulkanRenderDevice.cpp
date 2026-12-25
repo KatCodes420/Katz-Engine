@@ -2469,6 +2469,29 @@ namespace Katz::Render
         return m_textures.WriteTexture(handle, data, error);
     }
 
+    bool VulkanRenderDevice::ReadTexture(
+        TextureHandle handle,
+        std::span<std::byte> output,
+        std::string& error
+    )
+    {
+        error.clear();
+
+        if (!IsInitialized())
+        {
+            error = "Cannot read a texture before Vulkan device initialization.";
+            return false;
+        }
+
+        if (m_frameActive || m_submissionPending)
+        {
+            error = "Cannot read a texture while a frame is active or pending.";
+            return false;
+        }
+
+        return m_textures.ReadTexture(handle, output, error);
+    }
+
     bool VulkanRenderDevice::DestroyTexture(
         TextureHandle handle,
         std::string& error

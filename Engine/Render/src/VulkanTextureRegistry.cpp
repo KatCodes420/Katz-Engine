@@ -616,6 +616,274 @@ namespace Katz::Render
         return UploadPixels(slot.image, slot.layout, data, error);
     }
 
+    bool VulkanTextureRegistry::ReadTexture(
+        TextureHandle handle,
+        std::span<std::byte> output,
+        std::string& error
+    )
+    {
+        error.clear();
+
+        if (!IsInitialized())
+        {
+            error = "Vulkan texture registry is not initialized.";
+            return false;
+        }
+
+        if (!IsTextureValid(handle))
+        {
+            error = "Invalid or stale Vulkan texture handle.";
+            return false;
+        }
+
+        TextureSlot& slot = m_slots[handle.index];
+
+        std::uint64_t byteSize = 0U;
+        VkFormat format = VK_FORMAT_UNDEFINED;
+        VkImageAspectFlags aspect = 0U;
+
+        if (!GetTextureByteSize(
+            slot.desc,
+            byteSize,
+            format,
+            aspect,
+            error
+        ))
+        {
+            return false;
+        }
+
+        if (format == VK_FORMAT_UNDEFINED ||
+            aspect != VK_IMAGE_ASPECT_COLOR_BIT ||
+            slot.layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
+        {
+            error =
+                "Vulkan readback currently supports shader-readable color textures only.";
+            return false;
+        }
+
+        if (byteSize > std::numeric_limits<std::size_t>::max() ||
+            output.size() != static_cast<std::size_t>(byteSize))
+        {
+            error = "Texture readback output must match the exact texture data size.";
+            return false;
+        }
+
+        VulkanBufferDesc readbackDesc{};
+        readbackDesc.size = static_cast<VkDeviceSize>(byteSize);
+        readbackDesc.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+        readbackDesc.requiredMemoryProperties =
+            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
+        readbackDesc.preferredMemoryProperties =
+            VK_MEMORY_PROPERTY_HOST_COHERENT_BIT |
+            VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
+
+        VulkanBuffer readbackBuffer;
+
+        if (!readbackBuffer.Initialize(
+            *m_context,
+            readbackDesc,
+            error
+        ))
+        {
+            return false;
+        }
+
+        if (m_uploadPending)
+        {
+            if (!m_uploadFence.Wait(
+                std::numeric_limits<std::uint64_t>::max(),
+                error
+            ))
+            {
+                return false;
+            }
+
+            m_uploadPending = false;
+        }
+
+        if (!m_uploadCommandPool.Reset(0U, error))
+        {
+            return false;
+        }
+
+        const VkCommandBuffer commandBuffer =
+            m_uploadCommandBuffers.front();
+
+        if (!m_uploadCommandPool.Begin(
+            commandBuffer,
+            VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
+            error
+        ))
+        {
+            return false;
+        }
+
+        const auto resetRecordingCommands = [&]()
+        {
+            std::string ignoredError;
+            (void)m_uploadCommandPool.Reset(0U, ignoredError);
+        };
+
+        if (!slot.image.RecordLayoutTransition(
+            commandBuffer,
+            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            error
+        ))
+        {
+            resetRecordingCommands();
+            return false;
+        }
+
+        if (!slot.image.RecordCopyToBuffer(
+            commandBuffer,
+            readbackBuffer,
+            0U,
+            error
+        ))
+        {
+            resetRecordingCommands();
+            return false;
+        }
+
+        VkBufferMemoryBarrier hostReadBarrier{};
+        hostReadBarrier.sType =
+            VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+        hostReadBarrier.srcAccessMask =
+            VK_ACCESS_TRANSFER_WRITE_BIT;
+        hostReadBarrier.dstAccessMask =
+            VK_ACCESS_HOST_READ_BIT;
+        hostReadBarrier.srcQueueFamilyIndex =
+            VK_QUEUE_FAMILY_IGNORED;
+        hostReadBarrier.dstQueueFamilyIndex =
+            VK_QUEUE_FAMILY_IGNORED;
+        hostReadBarrier.buffer = readbackBuffer.GetHandle();
+        hostReadBarrier.offset = 0U;
+        hostReadBarrier.size = VK_WHOLE_SIZE;
+
+        vkCmdPipelineBarrier(
+            commandBuffer,
+            VK_PIPELINE_STAGE_TRANSFER_BIT,
+            VK_PIPELINE_STAGE_HOST_BIT,
+            0U,
+            0U,
+            nullptr,
+            1U,
+            &hostReadBarrier,
+            0U,
+            nullptr
+        );
+
+        if (!slot.image.RecordLayoutTransition(
+            commandBuffer,
+            VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            error
+        ))
+        {
+            resetRecordingCommands();
+            return false;
+        }
+
+        if (!m_uploadCommandPool.End(commandBuffer, error))
+        {
+            resetRecordingCommands();
+            return false;
+        }
+
+        if (!m_uploadFence.Reset(error))
+        {
+            resetRecordingCommands();
+            return false;
+        }
+
+        const std::array<VkCommandBuffer, 1U> commandBuffers{
+            commandBuffer
+        };
+
+        if (!m_context->Submit(
+            commandBuffers,
+            std::span<const VkSemaphore>{},
+            std::span<const VkPipelineStageFlags>{},
+            std::span<const VkSemaphore>{},
+            m_uploadFence.GetHandle(),
+            error
+        ))
+        {
+            const std::string submitError = error;
+
+            m_uploadFence.Shutdown();
+
+            std::string recoveryError;
+            const bool fenceRecovered =
+                m_uploadFence.Initialize(
+                    *m_context,
+                    true,
+                    recoveryError
+                );
+
+            std::string resetError;
+            const bool poolRecovered =
+                m_uploadCommandPool.Reset(0U, resetError);
+
+            error = submitError;
+
+            if (!fenceRecovered)
+            {
+                error += " Readback fence recovery failed: " +
+                    recoveryError;
+            }
+
+            if (!poolRecovered)
+            {
+                error += " Readback command pool recovery failed: " +
+                    resetError;
+            }
+
+            return false;
+        }
+
+        m_uploadPending = true;
+
+        if (!m_uploadFence.Wait(
+            std::numeric_limits<std::uint64_t>::max(),
+            error
+        ))
+        {
+            const std::string waitError = error;
+            std::string idleError;
+
+            if (!m_context->WaitGraphicsQueueIdle(idleError))
+            {
+                error = waitError +
+                    " Readback queue recovery failed: " + idleError;
+                return false;
+            }
+
+            m_uploadPending = false;
+            m_uploadFence.Shutdown();
+
+            std::string recoveryError;
+            if (!m_uploadFence.Initialize(
+                *m_context,
+                true,
+                recoveryError
+            ))
+            {
+                error = waitError +
+                    " Readback fence recovery failed: " + recoveryError;
+                return false;
+            }
+        }
+        else
+        {
+            m_uploadPending = false;
+        }
+
+        return readbackBuffer.Read(0U, output, error);
+    }
+
     bool VulkanTextureRegistry::DestroyTexture(
         TextureHandle handle,
         std::string& error

@@ -668,6 +668,109 @@ int main()
         "Textured renderable frame should complete."
     );
 
+    constexpr std::size_t renderedByteCount =
+        static_cast<std::size_t>(targetWidth) *
+        static_cast<std::size_t>(targetHeight) * 4U;
+
+    std::vector<std::byte> renderedPixels(renderedByteCount);
+
+    KATZ_REQUIRE_OPERATION(
+        device.ReadTexture(
+            targetTexture.handle,
+            std::span<std::byte>(renderedPixels),
+            error
+        ),
+        "Rendered target texture should read back after frame completion."
+    );
+
+    const auto pixelOffset = [](std::uint32_t x, std::uint32_t y)
+    {
+        return (
+            static_cast<std::size_t>(y) *
+            static_cast<std::size_t>(targetWidth) +
+            static_cast<std::size_t>(x)
+        ) * 4U;
+    };
+
+    const auto channel = [&](std::size_t offset, std::size_t component)
+    {
+        return std::to_integer<unsigned int>(
+            renderedPixels[offset + component]
+        );
+    };
+
+    const std::size_t leftPixel = pixelOffset(16U, 24U);
+    const std::size_t rightPixel = pixelOffset(48U, 24U);
+    const std::size_t gapPixel = pixelOffset(32U, 24U);
+    const std::size_t cornerPixel = pixelOffset(0U, 0U);
+
+    const unsigned int leftRed = channel(leftPixel, 0U);
+    const unsigned int leftGreen = channel(leftPixel, 1U);
+    const unsigned int leftBlue = channel(leftPixel, 2U);
+    const unsigned int leftAlpha = channel(leftPixel, 3U);
+
+    const unsigned int rightRed = channel(rightPixel, 0U);
+    const unsigned int rightGreen = channel(rightPixel, 1U);
+    const unsigned int rightBlue = channel(rightPixel, 2U);
+    const unsigned int rightAlpha = channel(rightPixel, 3U);
+
+    const auto isClearPixel = [&](std::size_t offset)
+    {
+        return
+            channel(offset, 0U) >= 4U &&
+            channel(offset, 0U) <= 6U &&
+            channel(offset, 1U) >= 7U &&
+            channel(offset, 1U) <= 9U &&
+            channel(offset, 2U) >= 9U &&
+            channel(offset, 2U) <= 11U &&
+            channel(offset, 3U) >= 253U;
+    };
+
+    if (!Check(
+        leftRed >= 100U && leftRed <= 104U &&
+        leftGreen >= 75U && leftGreen <= 78U &&
+        leftBlue >= 75U && leftBlue <= 78U &&
+        leftAlpha >= 253U,
+        "Left mesh pixel should contain texture A multiplied by tint A."
+    ))
+    {
+        std::cerr
+            << "Left RGBA = ("
+            << leftRed << ", " << leftGreen << ", "
+            << leftBlue << ", " << leftAlpha << ")\\n";
+        return EXIT_FAILURE;
+    }
+
+    if (!Check(
+        rightRed >= 49U && rightRed <= 53U &&
+        rightGreen >= 100U && rightGreen <= 104U &&
+        rightBlue >= 75U && rightBlue <= 78U &&
+        rightAlpha >= 253U,
+        "Right mesh pixel should contain texture B multiplied by tint B."
+    ))
+    {
+        std::cerr
+            << "Right RGBA = ("
+            << rightRed << ", " << rightGreen << ", "
+            << rightBlue << ", " << rightAlpha << ")\\n";
+        return EXIT_FAILURE;
+    }
+
+    if (!Check(
+        isClearPixel(gapPixel) &&
+        isClearPixel(cornerPixel),
+        "Pixels between and outside the meshes should retain the clear color."
+    ))
+    {
+        std::cerr
+            << "Gap RGBA = ("
+            << channel(gapPixel, 0U) << ", "
+            << channel(gapPixel, 1U) << ", "
+            << channel(gapPixel, 2U) << ", "
+            << channel(gapPixel, 3U) << ")\\n";
+        return EXIT_FAILURE;
+    }
+
     const RenderFrameStats stats = device.GetLastFrameStats();
 
     if (!Check(

@@ -252,6 +252,14 @@ namespace Katz::Render
             std::string& error
         ) = 0;
 
+        // Reads tightly packed texture bytes into an exactly sized output.
+        // The operation must occur outside an active render frame.
+        virtual bool ReadTexture(
+            TextureHandle handle,
+            std::span<std::byte> output,
+            std::string& error
+        ) = 0;
+
         virtual bool DestroyTexture(
             TextureHandle handle,
             std::string& error

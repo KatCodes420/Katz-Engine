@@ -164,6 +164,18 @@ namespace Katz::Render
             }
 
             if (oldLayout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL &&
+                newLayout == VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL)
+            {
+                info = {
+                    VK_ACCESS_SHADER_READ_BIT,
+                    VK_ACCESS_TRANSFER_READ_BIT,
+                    shaderStages,
+                    VK_PIPELINE_STAGE_TRANSFER_BIT
+                };
+                return true;
+            }
+
+            if (oldLayout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL &&
                 newLayout == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL)
             {
                 info = {

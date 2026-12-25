@@ -263,6 +263,12 @@ namespace Katz::Render
             std::string& error
         ) override;
 
+        bool ReadTexture(
+            TextureHandle handle,
+            std::span<std::byte> output,
+            std::string& error
+        ) override;
+
         bool DestroyTexture(
             TextureHandle handle,
             std::string& error

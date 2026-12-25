@@ -3669,6 +3669,44 @@ namespace Katz::Render
         return true;
     }
 
+    bool NullRenderDevice::ReadTexture(
+        TextureHandle handle,
+        std::span<std::byte> output,
+        std::string& error
+    )
+    {
+        error.clear();
+
+        if (!m_initialized)
+        {
+            error = "Render device is not initialized.";
+            return false;
+        }
+
+        if (m_frameActive)
+        {
+            error = "Texture readback requires no active render frame.";
+            return false;
+        }
+
+        if (!IsTextureValid(handle))
+        {
+            error = "Invalid or stale render texture handle.";
+            return false;
+        }
+
+        const TextureSlot& slot = m_textures[handle.index];
+
+        if (output.size() != slot.data.size())
+        {
+            error = "Texture readback output must match the exact texture data size.";
+            return false;
+        }
+
+        std::copy(slot.data.begin(), slot.data.end(), output.begin());
+        return true;
+    }
+
     void NullRenderDevice::ReleaseTextureSlot(std::uint32_t index)
     {
         TextureSlot& slot = m_textures[index];

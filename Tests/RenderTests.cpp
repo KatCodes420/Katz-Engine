@@ -400,6 +400,13 @@ int main()
 
     std::array<std::byte, 64> textureInitialData{};
 
+    for (std::size_t index = 0U;
+         index < textureInitialData.size();
+         ++index)
+    {
+        textureInitialData[index] = static_cast<std::byte>(index);
+    }
+
     const auto createdTexture =
         device.CreateTexture(textureDesc, textureInitialData);
 
@@ -434,6 +441,31 @@ int main()
             error
         ),
         "A full-size texture update should succeed."
+    ))
+        return EXIT_FAILURE;
+
+    std::array<std::byte, 64> textureReadback{};
+
+    if (!Check(
+        device.ReadTexture(
+            createdTexture.handle,
+            textureReadback,
+            error
+        ) &&
+        textureReadback == textureInitialData,
+        "Texture readback should return the exact stored texture bytes."
+    ))
+        return EXIT_FAILURE;
+
+    std::array<std::byte, 63> undersizedReadback{};
+
+    if (!Check(
+        !device.ReadTexture(
+            createdTexture.handle,
+            undersizedReadback,
+            error
+        ),
+        "Texture readback must reject an incorrectly sized output."
     ))
         return EXIT_FAILURE;
 
