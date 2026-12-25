@@ -132,6 +132,30 @@ namespace Katz::Render
             return false;
         }
 
+        if (desc.colorLoadOp == VK_ATTACHMENT_LOAD_OP_LOAD &&
+            desc.colorInitialLayout == VK_IMAGE_LAYOUT_UNDEFINED)
+        {
+            error = "A color attachment using LOAD must have a defined initial layout.";
+            return false;
+        }
+
+        if (hasDepth &&
+            desc.depthInitialLayout != VK_IMAGE_LAYOUT_UNDEFINED &&
+            desc.depthInitialLayout !=
+                VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL)
+        {
+            error = "Render pass depth initial layout must be undefined or depth-stencil-attachment optimal.";
+            return false;
+        }
+
+        if (hasDepth &&
+            desc.depthLoadOp == VK_ATTACHMENT_LOAD_OP_LOAD &&
+            desc.depthInitialLayout == VK_IMAGE_LAYOUT_UNDEFINED)
+        {
+            error = "A depth attachment using LOAD must have a defined initial layout.";
+            return false;
+        }
+
         if (desc.colorFinalLayout !=
                 VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL &&
             desc.colorFinalLayout !=
@@ -168,7 +192,7 @@ namespace Katz::Render
             depthAttachment.storeOp = desc.depthStoreOp;
             depthAttachment.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
             depthAttachment.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-            depthAttachment.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+            depthAttachment.initialLayout = desc.depthInitialLayout;
             depthAttachment.finalLayout =
                 VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
 
@@ -201,8 +225,23 @@ namespace Katz::Render
                 );
         }
 
-        dependencies[0].dstStageMask = dependencies[0].srcStageMask;
-        dependencies[0].srcAccessMask = 0U;
+        dependencies[0].srcStageMask |=
+            VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+        dependencies[0].dstStageMask =
+            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+
+        if (hasDepth)
+        {
+            dependencies[0].dstStageMask |=
+                static_cast<VkPipelineStageFlags>(
+                    VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+                    VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT
+                );
+        }
+
+        dependencies[0].srcAccessMask =
+            VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+
         dependencies[0].dstAccessMask =
             static_cast<VkAccessFlags>(
                 VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
@@ -211,8 +250,12 @@ namespace Katz::Render
 
         if (hasDepth)
         {
+            dependencies[0].srcAccessMask |=
+                VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+
             dependencies[0].dstAccessMask |=
                 static_cast<VkAccessFlags>(
+                    VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
                     VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT
                 );
         }
@@ -224,6 +267,17 @@ namespace Katz::Render
             VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
         dependencies[1].srcAccessMask =
             VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+
+        if (hasDepth)
+        {
+            dependencies[1].srcStageMask |=
+                static_cast<VkPipelineStageFlags>(
+                    VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+                    VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT
+                );
+            dependencies[1].srcAccessMask |=
+                VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+        }
 
         if (desc.colorFinalLayout ==
             VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
@@ -239,6 +293,20 @@ namespace Katz::Render
                 VK_PIPELINE_STAGE_TRANSFER_BIT;
             dependencies[1].dstAccessMask =
                 VK_ACCESS_TRANSFER_READ_BIT;
+        }
+
+        if (hasDepth)
+        {
+            dependencies[1].dstStageMask |=
+                static_cast<VkPipelineStageFlags>(
+                    VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+                    VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT
+                );
+            dependencies[1].dstAccessMask |=
+                static_cast<VkAccessFlags>(
+                    VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
+                    VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT
+                );
         }
 
         dependencies[1].dependencyFlags = VK_DEPENDENCY_BY_REGION_BIT;

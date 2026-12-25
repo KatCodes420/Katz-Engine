@@ -317,15 +317,19 @@ namespace Katz::Render
 
         VulkanRenderPassDesc renderPassDesc{};
         renderPassDesc.colorFormat = colorImage->GetFormat();
-        renderPassDesc.colorInitialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        renderPassDesc.colorLoadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+        renderPassDesc.colorInitialLayout =
+            VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
         renderPassDesc.colorFinalLayout =
             VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 
         if (hasDepth)
         {
             renderPassDesc.depthFormat = depthImage->GetFormat();
-            renderPassDesc.depthLoadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-            renderPassDesc.depthStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+            renderPassDesc.depthLoadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+            renderPassDesc.depthStoreOp = VK_ATTACHMENT_STORE_OP_STORE;
+            renderPassDesc.depthInitialLayout =
+                VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
         }
 
         if (!renderPass.Initialize(*m_context, renderPassDesc, error))

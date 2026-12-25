@@ -300,6 +300,7 @@ namespace Katz::Render
 
     private:
         [[nodiscard]] bool RecordCommandCount(std::string& error);
+        void ResetRenderState() noexcept;
 
         VulkanContext m_context;
         VulkanCommandPool m_commandPool;
@@ -315,6 +316,9 @@ namespace Katz::Render
         std::uint64_t m_frameIndex{0U};
         RenderFrameStats m_recordingStats{};
         RenderFrameStats m_lastFrameStats{};
+
+        RenderTargetHandle m_boundRenderTarget{};
+        bool m_renderPassActive{false};
 
         bool m_initialized{false};
         bool m_frameActive{false};

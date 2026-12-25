@@ -451,6 +451,22 @@ if(KATZ_BUILD_TESTS)
             COMMAND katz_vulkan_render_target_registry_tests
         )
 
+        add_executable(katz_vulkan_render_commands_tests
+            Tests/VulkanRenderCommandsTests.cpp
+        )
+
+        target_link_libraries(katz_vulkan_render_commands_tests
+            PRIVATE
+                Katz::Vulkan
+        )
+
+        katz_enable_warnings(katz_vulkan_render_commands_tests)
+
+        add_test(
+            NAME Katz.Render.VulkanRenderCommands
+            COMMAND katz_vulkan_render_commands_tests
+        )
+
 
         add_executable(katz_vulkan_image_tests
             Tests/VulkanImageTests.cpp

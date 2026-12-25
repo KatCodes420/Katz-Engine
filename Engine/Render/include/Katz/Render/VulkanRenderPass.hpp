@@ -23,6 +23,7 @@ namespace Katz::Render
 
         VkAttachmentLoadOp depthLoadOp{VK_ATTACHMENT_LOAD_OP_CLEAR};
         VkAttachmentStoreOp depthStoreOp{VK_ATTACHMENT_STORE_OP_DONT_CARE};
+        VkImageLayout depthInitialLayout{VK_IMAGE_LAYOUT_UNDEFINED};
     };
 
     // Owns a single-subpass render pass with one color attachment and

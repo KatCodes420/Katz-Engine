@@ -1,6 +1,7 @@
 #include <Katz/Render/VulkanRenderDevice.hpp>
 
 #include <array>
+#include <cmath>
 #include <limits>
 #include <span>
 #include <string>
@@ -244,6 +245,7 @@ namespace Katz::Render
         }
 
         m_recordingStats = {};
+        ResetRenderState();
         m_frameActive = true;
         ++m_frameIndex;
 
@@ -266,6 +268,12 @@ namespace Katz::Render
             return false;
         }
 
+        if (m_renderPassActive)
+        {
+            vkCmdEndRenderPass(m_commandBuffers.front());
+            m_renderPassActive = false;
+        }
+
         if (!m_commandPool.End(m_commandBuffers.front(), error))
         {
             return false;
@@ -281,6 +289,7 @@ namespace Katz::Render
 
             m_frameActive = false;
             m_recordingStats = {};
+            ResetRenderState();
             return false;
         }
 
@@ -313,6 +322,7 @@ namespace Katz::Render
 
             m_frameActive = false;
             m_recordingStats = {};
+            ResetRenderState();
 
             error = submitError;
 
@@ -331,6 +341,7 @@ namespace Katz::Render
 
         m_frameActive = false;
         m_submissionPending = true;
+        ResetRenderState();
 
         if (!m_frameFence.Wait(
             std::numeric_limits<std::uint64_t>::max(),
@@ -385,6 +396,7 @@ namespace Katz::Render
 
         m_frameActive = false;
         m_recordingStats = {};
+        ResetRenderState();
 
         return true;
     }
@@ -416,6 +428,12 @@ namespace Katz::Render
 
         ++m_recordingStats.commandCount;
         return true;
+    }
+
+    void VulkanRenderDevice::ResetRenderState() noexcept
+    {
+        m_boundRenderTarget = {};
+        m_renderPassActive = false;
     }
 
     bool VulkanRenderDevice::BindVertexBuffer(
@@ -683,29 +701,448 @@ namespace Katz::Render
         return m_renderTargets.GetRenderTargetDesc(handle);
     }
 
-    bool VulkanRenderDevice::BindRenderTarget(RenderTargetHandle, std::string& error)
+    bool VulkanRenderDevice::BindRenderTarget(
+        RenderTargetHandle handle,
+        std::string& error
+    )
     {
-        return Unsupported(error, "BindRenderTarget");
+        error.clear();
+
+        if (!IsInitialized())
+        {
+            error = "Render device is not initialized.";
+            return false;
+        }
+
+        if (!m_frameActive)
+        {
+            error = "Render target binding requires an active frame.";
+            return false;
+        }
+
+        if (!m_renderTargets.IsRenderTargetValid(handle))
+        {
+            error = "Invalid or stale render target handle.";
+            return false;
+        }
+
+        const std::optional<RenderTargetDesc> targetDesc =
+            m_renderTargets.GetRenderTargetDesc(handle);
+
+        VulkanFramebuffer* framebuffer =
+            m_renderTargets.GetNativeFramebuffer(handle);
+
+        VulkanRenderPass* renderPass =
+            m_renderTargets.GetNativeRenderPass(handle);
+
+        if (!targetDesc.has_value() ||
+            framebuffer == nullptr ||
+            renderPass == nullptr ||
+            !framebuffer->IsInitialized() ||
+            !renderPass->IsInitialized())
+        {
+            error = "Render target Vulkan resources are no longer valid.";
+            return false;
+        }
+
+        VulkanImage* colorImage =
+            m_textures.GetNativeImage(targetDesc->colorAttachment);
+
+        if (colorImage == nullptr ||
+            !colorImage->IsInitialized() ||
+            !colorImage->IsCompatibleWith(m_context))
+        {
+            error = "Render target color attachment is no longer valid.";
+            return false;
+        }
+
+        if (targetDesc->depthAttachment.IsValid())
+        {
+            const VulkanImage* depthImage =
+                m_textures.GetNativeImage(targetDesc->depthAttachment);
+
+            if (depthImage == nullptr ||
+                !depthImage->IsInitialized() ||
+                !depthImage->IsCompatibleWith(m_context))
+            {
+                error = "Render target depth attachment is no longer valid.";
+                return false;
+            }
+        }
+
+        if (m_recordingStats.commandCount ==
+            std::numeric_limits<std::uint64_t>::max())
+        {
+            error = "Vulkan frame command counter capacity exhausted.";
+            return false;
+        }
+
+        const VkCommandBuffer commandBuffer = m_commandBuffers.front();
+
+        // Finish the previous target before transitioning another attachment.
+        if (m_renderPassActive)
+        {
+            vkCmdEndRenderPass(commandBuffer);
+            m_renderPassActive = false;
+        }
+
+        // Every render pass exits with the color image shader-readable.
+        // Transition it back to attachment layout before beginning the pass.
+        if (!colorImage->RecordLayoutTransition(
+            commandBuffer,
+            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+            error
+        ))
+        {
+            return false;
+        }
+
+        const VkExtent2D extent = framebuffer->GetExtent();
+
+        VkRenderPassBeginInfo beginInfo{};
+        beginInfo.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+        beginInfo.renderPass = renderPass->GetHandle();
+        beginInfo.framebuffer = framebuffer->GetHandle();
+        beginInfo.renderArea.offset = {0, 0};
+        beginInfo.renderArea.extent = extent;
+        beginInfo.clearValueCount = 0U;
+        beginInfo.pClearValues = nullptr;
+
+        vkCmdBeginRenderPass(
+            commandBuffer,
+            &beginInfo,
+            VK_SUBPASS_CONTENTS_INLINE
+        );
+
+        m_renderPassActive = true;
+        m_boundRenderTarget = handle;
+
+        // A newly bound target starts with a full-size viewport and scissor.
+        const VkViewport viewport{
+            0.0F,
+            0.0F,
+            static_cast<float>(extent.width),
+            static_cast<float>(extent.height),
+            0.0F,
+            1.0F
+        };
+
+        const VkRect2D scissor{
+            {0, 0},
+            extent
+        };
+
+        vkCmdSetViewport(commandBuffer, 0U, 1U, &viewport);
+        vkCmdSetScissor(commandBuffer, 0U, 1U, &scissor);
+
+        ++m_recordingStats.commandCount;
+        return true;
     }
 
-    bool VulkanRenderDevice::SetViewport(const RenderViewport&, std::string& error)
+    bool VulkanRenderDevice::SetViewport(
+        const RenderViewport& viewport,
+        std::string& error
+    )
     {
-        return Unsupported(error, "SetViewport");
+        error.clear();
+
+        if (!IsInitialized())
+        {
+            error = "Render device is not initialized.";
+            return false;
+        }
+
+        if (!m_frameActive)
+        {
+            error = "Viewport changes require an active frame.";
+            return false;
+        }
+
+        if (!m_renderPassActive ||
+            !m_renderTargets.IsRenderTargetValid(m_boundRenderTarget))
+        {
+            error = "Viewport changes require a bound render target.";
+            return false;
+        }
+
+        if (!std::isfinite(viewport.x) ||
+            !std::isfinite(viewport.y) ||
+            !std::isfinite(viewport.width) ||
+            !std::isfinite(viewport.height) ||
+            !std::isfinite(viewport.minDepth) ||
+            !std::isfinite(viewport.maxDepth))
+        {
+            error = "Viewport values must be finite.";
+            return false;
+        }
+
+        if (viewport.x < 0.0F ||
+            viewport.y < 0.0F ||
+            viewport.width <= 0.0F ||
+            viewport.height <= 0.0F ||
+            viewport.minDepth < 0.0F ||
+            viewport.maxDepth > 1.0F ||
+            viewport.minDepth > viewport.maxDepth)
+        {
+            error = "Viewport dimensions or depth range are invalid.";
+            return false;
+        }
+
+        const VkExtent2D extent =
+            m_renderTargets.GetExtent(m_boundRenderTarget);
+
+        const double right =
+            static_cast<double>(viewport.x) + viewport.width;
+
+        const double bottom =
+            static_cast<double>(viewport.y) + viewport.height;
+
+        if (right > extent.width || bottom > extent.height)
+        {
+            error = "Viewport exceeds render target dimensions.";
+            return false;
+        }
+
+        if (!RecordCommandCount(error))
+        {
+            return false;
+        }
+
+        const VkViewport nativeViewport{
+            viewport.x,
+            viewport.y,
+            viewport.width,
+            viewport.height,
+            viewport.minDepth,
+            viewport.maxDepth
+        };
+
+        vkCmdSetViewport(
+            m_commandBuffers.front(),
+            0U,
+            1U,
+            &nativeViewport
+        );
+
+        return true;
     }
 
-    bool VulkanRenderDevice::SetScissor(const ScissorRect&, std::string& error)
+    bool VulkanRenderDevice::SetScissor(
+        const ScissorRect& scissor,
+        std::string& error
+    )
     {
-        return Unsupported(error, "SetScissor");
+        error.clear();
+
+        if (!IsInitialized())
+        {
+            error = "Render device is not initialized.";
+            return false;
+        }
+
+        if (!m_frameActive)
+        {
+            error = "Scissor changes require an active frame.";
+            return false;
+        }
+
+        if (!m_renderPassActive ||
+            !m_renderTargets.IsRenderTargetValid(m_boundRenderTarget))
+        {
+            error = "Scissor changes require a bound render target.";
+            return false;
+        }
+
+        if (scissor.x < 0 || scissor.y < 0 ||
+            scissor.width == 0U || scissor.height == 0U)
+        {
+            error = "Scissor rectangle dimensions or origin are invalid.";
+            return false;
+        }
+
+        const VkExtent2D extent =
+            m_renderTargets.GetExtent(m_boundRenderTarget);
+
+        const std::uint64_t right =
+            static_cast<std::uint64_t>(scissor.x) + scissor.width;
+
+        const std::uint64_t bottom =
+            static_cast<std::uint64_t>(scissor.y) + scissor.height;
+
+        if (right > extent.width || bottom > extent.height)
+        {
+            error = "Scissor rectangle exceeds render target dimensions.";
+            return false;
+        }
+
+        if (!RecordCommandCount(error))
+        {
+            return false;
+        }
+
+        const VkRect2D nativeScissor{
+            {scissor.x, scissor.y},
+            {scissor.width, scissor.height}
+        };
+
+        vkCmdSetScissor(
+            m_commandBuffers.front(),
+            0U,
+            1U,
+            &nativeScissor
+        );
+
+        return true;
     }
 
-    bool VulkanRenderDevice::ClearColor(const ClearColorValue&, std::string& error)
+    bool VulkanRenderDevice::ClearColor(
+        const ClearColorValue& color,
+        std::string& error
+    )
     {
-        return Unsupported(error, "ClearColor");
+        error.clear();
+
+        if (!IsInitialized())
+        {
+            error = "Render device is not initialized.";
+            return false;
+        }
+
+        if (!m_frameActive || !m_renderPassActive ||
+            !m_renderTargets.IsRenderTargetValid(m_boundRenderTarget))
+        {
+            error = "Color clear requires an active frame and bound render target.";
+            return false;
+        }
+
+        if (!std::isfinite(color.r) ||
+            !std::isfinite(color.g) ||
+            !std::isfinite(color.b) ||
+            !std::isfinite(color.a) ||
+            color.r < 0.0F || color.r > 1.0F ||
+            color.g < 0.0F || color.g > 1.0F ||
+            color.b < 0.0F || color.b > 1.0F ||
+            color.a < 0.0F || color.a > 1.0F)
+        {
+            error = "Color clear values must be finite and within [0, 1].";
+            return false;
+        }
+
+        if (m_recordingStats.clearCallCount ==
+            std::numeric_limits<std::uint64_t>::max())
+        {
+            error = "Clear call counter exhausted.";
+            return false;
+        }
+
+        if (!RecordCommandCount(error))
+        {
+            return false;
+        }
+
+        VkClearAttachment attachment{};
+        attachment.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        attachment.colorAttachment = 0U;
+        attachment.clearValue.color.float32[0] = color.r;
+        attachment.clearValue.color.float32[1] = color.g;
+        attachment.clearValue.color.float32[2] = color.b;
+        attachment.clearValue.color.float32[3] = color.a;
+
+        const VkExtent2D extent =
+            m_renderTargets.GetExtent(m_boundRenderTarget);
+
+        const VkClearRect clearRect{
+            {{0, 0}, extent},
+            0U,
+            1U
+        };
+
+        vkCmdClearAttachments(
+            m_commandBuffers.front(),
+            1U,
+            &attachment,
+            1U,
+            &clearRect
+        );
+
+        ++m_recordingStats.clearCallCount;
+        return true;
     }
 
-    bool VulkanRenderDevice::ClearDepth(float, std::string& error)
+    bool VulkanRenderDevice::ClearDepth(
+        float depth,
+        std::string& error
+    )
     {
-        return Unsupported(error, "ClearDepth");
+        error.clear();
+
+        if (!IsInitialized())
+        {
+            error = "Render device is not initialized.";
+            return false;
+        }
+
+        if (!m_frameActive || !m_renderPassActive ||
+            !m_renderTargets.IsRenderTargetValid(m_boundRenderTarget))
+        {
+            error = "Depth clear requires an active frame and bound render target.";
+            return false;
+        }
+
+        const std::optional<RenderTargetDesc> desc =
+            m_renderTargets.GetRenderTargetDesc(m_boundRenderTarget);
+
+        if (!desc.has_value() ||
+            !desc->depthAttachment.IsValid() ||
+            !m_textures.IsTextureValid(desc->depthAttachment))
+        {
+            error = "Bound render target has no valid depth attachment.";
+            return false;
+        }
+
+        if (!std::isfinite(depth) || depth < 0.0F || depth > 1.0F)
+        {
+            error = "Depth clear value must be finite and within [0, 1].";
+            return false;
+        }
+
+        if (m_recordingStats.clearCallCount ==
+            std::numeric_limits<std::uint64_t>::max())
+        {
+            error = "Clear call counter exhausted.";
+            return false;
+        }
+
+        if (!RecordCommandCount(error))
+        {
+            return false;
+        }
+
+        VkClearAttachment attachment{};
+        attachment.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
+        attachment.clearValue.depthStencil.depth = depth;
+        attachment.clearValue.depthStencil.stencil = 0U;
+
+        const VkExtent2D extent =
+            m_renderTargets.GetExtent(m_boundRenderTarget);
+
+        const VkClearRect clearRect{
+            {{0, 0}, extent},
+            0U,
+            1U
+        };
+
+        vkCmdClearAttachments(
+            m_commandBuffers.front(),
+            1U,
+            &attachment,
+            1U,
+            &clearRect
+        );
+
+        ++m_recordingStats.clearCallCount;
+        return true;
     }
 
     DescriptorSetLayoutCreateResult VulkanRenderDevice::CreateDescriptorSetLayout(const DescriptorSetLayoutDesc&)
