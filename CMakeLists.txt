@@ -519,6 +519,10 @@ if(KATZ_BUILD_TESTS)
             "${KATZ_VULKAN_TEST_SHADER_DIR}/textured_triangle.frag.spv"
         )
 
+        set(KATZ_VULKAN_TEXTURED_MESH_VERTEX_SPIRV
+            "${KATZ_VULKAN_TEST_SHADER_DIR}/textured_mesh.vert.spv"
+        )
+
         add_custom_command(
             OUTPUT "${KATZ_VULKAN_VERTEX_SPIRV}"
             COMMAND ${CMAKE_COMMAND} -E make_directory
@@ -589,6 +593,20 @@ if(KATZ_BUILD_TESTS)
             VERBATIM
         )
 
+        add_custom_command(
+            OUTPUT "${KATZ_VULKAN_TEXTURED_MESH_VERTEX_SPIRV}"
+            COMMAND ${CMAKE_COMMAND} -E make_directory
+                "${KATZ_VULKAN_TEST_SHADER_DIR}"
+            COMMAND "${KATZ_GLSLANG_VALIDATOR}"
+                --target-env vulkan1.2
+                -V
+                "${CMAKE_CURRENT_SOURCE_DIR}/Tests/Shaders/textured_mesh.vert"
+                -o "${KATZ_VULKAN_TEXTURED_MESH_VERTEX_SPIRV}"
+            DEPENDS
+                "${CMAKE_CURRENT_SOURCE_DIR}/Tests/Shaders/textured_mesh.vert"
+            VERBATIM
+        )
+
         add_custom_target(katz_vulkan_test_shaders
             DEPENDS
                 "${KATZ_VULKAN_VERTEX_SPIRV}"
@@ -596,6 +614,7 @@ if(KATZ_BUILD_TESTS)
                 "${KATZ_VULKAN_INDEXED_VERTEX_SPIRV}"
                 "${KATZ_VULKAN_TEXTURED_VERTEX_SPIRV}"
                 "${KATZ_VULKAN_TEXTURED_FRAGMENT_SPIRV}"
+                "${KATZ_VULKAN_TEXTURED_MESH_VERTEX_SPIRV}"
         )
 
 
@@ -789,6 +808,32 @@ if(KATZ_BUILD_TESTS)
         add_test(
             NAME Katz.Render.VulkanTexturedRendering
             COMMAND katz_vulkan_textured_rendering_tests
+        )
+
+        add_executable(katz_vulkan_textured_renderable_tests
+            Tests/VulkanTexturedRenderableTests.cpp
+        )
+
+        add_dependencies(
+            katz_vulkan_textured_renderable_tests
+            katz_vulkan_test_shaders
+        )
+
+        target_link_libraries(katz_vulkan_textured_renderable_tests
+            PRIVATE
+                Katz::Vulkan
+        )
+
+        target_compile_definitions(katz_vulkan_textured_renderable_tests
+            PRIVATE
+                KATZ_TEST_SHADER_DIR="${KATZ_VULKAN_TEST_SHADER_DIR}"
+        )
+
+        katz_enable_warnings(katz_vulkan_textured_renderable_tests)
+
+        add_test(
+            NAME Katz.Render.VulkanTexturedRenderable
+            COMMAND katz_vulkan_textured_renderable_tests
         )
     endif()
 
