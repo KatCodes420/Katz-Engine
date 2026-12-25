@@ -1,0 +1,342 @@
+#include <Katz/Render/NullRenderDevice.hpp>
+
+#include <algorithm>
+#include <exception>
+#include <limits>
+#include <stdexcept>
+#include <utility>
+
+namespace Katz::Render
+{
+    NullRenderDevice::~NullRenderDevice()
+    {
+        Shutdown();
+    }
+
+    std::uint32_t NullRenderDevice::NextGeneration(
+        std::uint32_t generation
+    ) noexcept
+    {
+        ++generation;
+
+        if (generation == 0U)
+        {
+            generation = 1U;
+        }
+
+        return generation;
+    }
+
+    bool NullRenderDevice::Initialize(
+        const RenderDeviceDesc& desc,
+        std::string& error
+    )
+    {
+        error.clear();
+
+        if (m_initialized)
+        {
+            error = "Render device is already initialized.";
+            return false;
+        }
+
+        if (desc.applicationName.empty())
+        {
+            error = "Render device application name cannot be empty.";
+            return false;
+        }
+
+        m_desc = desc;
+        m_frameIndex = 0U;
+        m_frameActive = false;
+        m_initialized = true;
+
+        return true;
+    }
+
+    void NullRenderDevice::Shutdown()
+    {
+        if (!m_initialized)
+        {
+            return;
+        }
+
+        m_frameActive = false;
+
+        for (std::size_t index = 0;
+             index < m_buffers.size();
+             ++index)
+        {
+            if (m_buffers[index].active)
+            {
+                ReleaseBufferSlot(
+                    static_cast<std::uint32_t>(index)
+                );
+            }
+        }
+
+        m_initialized = false;
+        m_frameIndex = 0U;
+    }
+
+    bool NullRenderDevice::IsInitialized() const noexcept
+    {
+        return m_initialized;
+    }
+
+    RenderBackend NullRenderDevice::GetBackend() const noexcept
+    {
+        return RenderBackend::Null;
+    }
+
+    bool NullRenderDevice::BeginFrame(std::string& error)
+    {
+        error.clear();
+
+        if (!m_initialized)
+        {
+            error = "Cannot begin a frame before initialization.";
+            return false;
+        }
+
+        if (m_frameActive)
+        {
+            error = "A render frame is already active.";
+            return false;
+        }
+
+        m_frameActive = true;
+        ++m_frameIndex;
+
+        return true;
+    }
+
+    bool NullRenderDevice::EndFrame(std::string& error)
+    {
+        error.clear();
+
+        if (!m_initialized)
+        {
+            error = "Cannot end a frame before initialization.";
+            return false;
+        }
+
+        if (!m_frameActive)
+        {
+            error = "No render frame is currently active.";
+            return false;
+        }
+
+        m_frameActive = false;
+
+        return true;
+    }
+
+    std::uint64_t NullRenderDevice::FrameIndex() const noexcept
+    {
+        return m_frameIndex;
+    }
+
+    bool NullRenderDevice::IsHandleValid(
+        BufferHandle handle
+    ) const noexcept
+    {
+        if (!handle.IsValid() ||
+            handle.index >= m_buffers.size())
+        {
+            return false;
+        }
+
+        const BufferSlot& slot = m_buffers[handle.index];
+
+        return slot.active &&
+               slot.generation == handle.generation;
+    }
+
+    BufferCreateResult NullRenderDevice::CreateBuffer(
+        const BufferDesc& desc,
+        std::span<const std::byte> initialData
+    )
+    {
+        if (!m_initialized)
+        {
+            return {{}, "Render device is not initialized."};
+        }
+
+        if (desc.sizeBytes == 0U)
+        {
+            return {{}, "Buffer size must be greater than zero."};
+        }
+
+        if (desc.sizeBytes >
+            static_cast<std::uint64_t>(
+                std::numeric_limits<std::size_t>::max()
+            ))
+        {
+            return {{}, "Buffer size exceeds the platform size limit."};
+        }
+
+        if (m_desc.maximumBufferBytes != 0U &&
+            desc.sizeBytes > m_desc.maximumBufferBytes)
+        {
+            return {{}, "Buffer exceeds the configured device limit."};
+        }
+
+        if (initialData.size() > desc.sizeBytes)
+        {
+            return {{}, "Initial buffer data exceeds buffer capacity."};
+        }
+
+        try
+        {
+            std::vector<std::byte> storage(
+                static_cast<std::size_t>(desc.sizeBytes),
+                std::byte{0}
+            );
+
+            std::copy(
+                initialData.begin(),
+                initialData.end(),
+                storage.begin()
+            );
+
+            std::uint32_t index = BufferHandle::InvalidIndex;
+
+            if (!m_freeSlots.empty())
+            {
+                index = m_freeSlots.back();
+                m_freeSlots.pop_back();
+            }
+            else
+            {
+                if (m_buffers.size() >=
+                    static_cast<std::size_t>(
+                        BufferHandle::InvalidIndex
+                    ))
+                {
+                    return {{}, "Render buffer handle capacity exhausted."};
+                }
+
+                index = static_cast<std::uint32_t>(m_buffers.size());
+                m_buffers.emplace_back();
+            }
+
+            BufferSlot& slot = m_buffers[index];
+
+            slot.desc = desc;
+            slot.data = std::move(storage);
+            slot.active = true;
+
+            return {
+                BufferHandle{index, slot.generation},
+                {}
+            };
+        }
+        catch (const std::exception& exception)
+        {
+            return {
+                {},
+                std::string("Buffer creation failed: ") + exception.what()
+            };
+        }
+    }
+
+    bool NullRenderDevice::WriteBuffer(
+        BufferHandle handle,
+        std::uint64_t offset,
+        std::span<const std::byte> data,
+        std::string& error
+    )
+    {
+        error.clear();
+
+        if (!m_initialized)
+        {
+            error = "Render device is not initialized.";
+            return false;
+        }
+
+        if (!IsHandleValid(handle))
+        {
+            error = "Invalid or stale render buffer handle.";
+            return false;
+        }
+
+        BufferSlot& slot = m_buffers[handle.index];
+
+        if (offset > slot.desc.sizeBytes ||
+            data.size() > slot.desc.sizeBytes - offset)
+        {
+            error = "Buffer write exceeds buffer capacity.";
+            return false;
+        }
+
+        const auto start = slot.data.begin() +
+            static_cast<std::ptrdiff_t>(offset);
+
+        std::copy(data.begin(), data.end(), start);
+
+        return true;
+    }
+
+    void NullRenderDevice::ReleaseBufferSlot(std::uint32_t index)
+    {
+        BufferSlot& slot = m_buffers[index];
+
+        if (!slot.active)
+        {
+            return;
+        }
+
+        slot.active = false;
+        slot.data.clear();
+        slot.desc = {};
+
+        slot.generation = NextGeneration(slot.generation);
+
+        m_freeSlots.push_back(index);
+    }
+
+    bool NullRenderDevice::DestroyBuffer(
+        BufferHandle handle,
+        std::string& error
+    )
+    {
+        error.clear();
+
+        if (!m_initialized)
+        {
+            error = "Render device is not initialized.";
+            return false;
+        }
+
+        if (!IsHandleValid(handle))
+        {
+            error = "Invalid or stale render buffer handle.";
+            return false;
+        }
+
+        ReleaseBufferSlot(handle.index);
+
+        return true;
+    }
+
+    bool NullRenderDevice::IsBufferValid(
+        BufferHandle handle
+    ) const noexcept
+    {
+        return m_initialized && IsHandleValid(handle);
+    }
+
+    std::optional<BufferDesc> NullRenderDevice::GetBufferDesc(
+        BufferHandle handle
+    ) const noexcept
+    {
+        if (!m_initialized || !IsHandleValid(handle))
+        {
+            return std::nullopt;
+        }
+
+        return m_buffers[handle.index].desc;
+    }
+}

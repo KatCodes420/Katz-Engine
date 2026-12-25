@@ -108,6 +108,23 @@ target_link_libraries(katz_assets
 
 katz_enable_warnings(katz_assets)
 
+# Rendering Hardware Interface
+add_library(katz_render
+    Engine/Render/src/NullRenderDevice.cpp
+)
+
+add_library(Katz::Render ALIAS katz_render)
+
+target_include_directories(katz_render
+    PUBLIC
+        "${CMAKE_CURRENT_SOURCE_DIR}/Engine/Render/include"
+)
+
+target_compile_features(katz_render PUBLIC cxx_std_20)
+
+katz_enable_warnings(katz_render)
+
+
 target_link_libraries(katz_resources PUBLIC Katz::Jobs)
 
 target_include_directories(katz_jobs PUBLIC
@@ -195,5 +212,21 @@ if(KATZ_BUILD_TESTS)
     add_test(
         NAME Katz.Assets.BatchStreaming
         COMMAND katz_asset_tests
+    )
+
+    add_executable(katz_render_tests
+        Tests/RenderTests.cpp
+    )
+
+    target_link_libraries(katz_render_tests
+        PRIVATE
+            Katz::Render
+    )
+
+    katz_enable_warnings(katz_render_tests)
+
+    add_test(
+        NAME Katz.Render.NullDevice
+        COMMAND katz_render_tests
     )
 endif()

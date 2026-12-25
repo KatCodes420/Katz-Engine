@@ -2,6 +2,7 @@
 #include <Katz/Core/Engine.hpp>
 #include <Katz/Core/Log.hpp>
 #include <Katz/Core/Version.hpp>
+#include <Katz/Render/NullRenderDevice.hpp>
 
 #include <Katz/Platform/Directories.hpp>
 #include <Katz/Platform/SystemInfo.hpp>
@@ -96,6 +97,46 @@ int main()
         + std::to_string(startupClock.ElapsedMilliseconds())
         + " ms"
     );
+
+    // Initialize the rendering hardware abstraction layer.
+    Render::NullRenderDevice renderDevice;
+
+    Render::RenderDeviceDesc renderDesc;
+    renderDesc.applicationName = config.applicationName;
+
+    std::string renderError;
+
+    if (!renderDevice.Initialize(renderDesc, renderError))
+    {
+        Core::LogError("Renderer initialization failed: " + renderError);
+        engine.Shutdown();
+        return EXIT_FAILURE;
+    }
+
+    Core::LogInfo("Null renderer initialized.");
+
+    if (!renderDevice.BeginFrame(renderError))
+    {
+        Core::LogError("Render frame failed: " + renderError);
+        renderDevice.Shutdown();
+        engine.Shutdown();
+        return EXIT_FAILURE;
+    }
+
+    if (!renderDevice.EndFrame(renderError))
+    {
+        Core::LogError("Render frame completion failed: " + renderError);
+        renderDevice.Shutdown();
+        engine.Shutdown();
+        return EXIT_FAILURE;
+    }
+
+    Core::LogInfo(
+        "First render frame completed: "
+        + std::to_string(renderDevice.FrameIndex())
+    );
+
+    renderDevice.Shutdown();
 
     engine.Shutdown();
 
