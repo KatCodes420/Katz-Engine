@@ -2,6 +2,7 @@
 
 #include <Katz/Render/RenderTypes.hpp>
 #include <Katz/Render/VulkanGraphicsPipeline.hpp>
+#include <Katz/Render/VulkanDescriptorRegistry.hpp>
 #include <Katz/Render/VulkanRenderTargetRegistry.hpp>
 #include <Katz/Render/VulkanShaderRegistry.hpp>
 
@@ -33,6 +34,7 @@ namespace Katz::Render
             VulkanContext& context,
             VulkanShaderRegistry& shaders,
             VulkanRenderTargetRegistry& renderTargets,
+            VulkanDescriptorRegistry& descriptors,
             std::uint32_t maximumPipelineCount,
             std::string& error
         );
@@ -61,6 +63,12 @@ namespace Katz::Render
 
         // Lazily creates a native variant compatible with this target.
         [[nodiscard]] VkPipeline GetNativePipeline(
+            GraphicsPipelineHandle pipeline,
+            RenderTargetHandle target,
+            std::string& error
+        );
+
+        [[nodiscard]] VkPipelineLayout GetNativePipelineLayout(
             GraphicsPipelineHandle pipeline,
             RenderTargetHandle target,
             std::string& error
@@ -108,6 +116,7 @@ namespace Katz::Render
         VulkanContext* m_context{nullptr};
         VulkanShaderRegistry* m_shaders{nullptr};
         VulkanRenderTargetRegistry* m_renderTargets{nullptr};
+        VulkanDescriptorRegistry* m_descriptors{nullptr};
 
         std::uint32_t m_maximumPipelineCount{0U};
 

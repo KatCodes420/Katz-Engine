@@ -165,7 +165,9 @@ if(KATZ_ENABLE_VULKAN)
         Engine/Render/src/VulkanRenderDevice.cpp
         Engine/Render/src/VulkanImage.cpp
         Engine/Render/src/VulkanSampler.cpp
+        Engine/Render/src/VulkanSamplerRegistry.cpp
         Engine/Render/src/VulkanDescriptor.cpp
+        Engine/Render/src/VulkanDescriptorRegistry.cpp
         Engine/Render/src/VulkanPipelineLayout.cpp
         Engine/Render/src/VulkanGraphicsPipeline.cpp
         Engine/Render/src/VulkanGraphicsPipelineRegistry.cpp

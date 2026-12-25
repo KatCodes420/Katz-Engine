@@ -226,14 +226,6 @@ namespace Katz::Render
                 return false;
             }
 
-            // Descriptor registry integration is a later milestone. Do not
-            // accept layouts that could never be bound by this backend yet.
-            if (!desc.descriptorSetLayouts.empty())
-            {
-                error = "Vulkan graphics pipelines currently require an empty descriptor set layout list.";
-                return false;
-            }
-
             return true;
         }
     }
@@ -247,6 +239,7 @@ namespace Katz::Render
         VulkanContext& context,
         VulkanShaderRegistry& shaders,
         VulkanRenderTargetRegistry& renderTargets,
+        VulkanDescriptorRegistry& descriptors,
         std::uint32_t maximumPipelineCount,
         std::string& error
     )
@@ -263,7 +256,8 @@ namespace Katz::Render
 
         if (!context.IsInitialized() ||
             !shaders.IsInitialized() ||
-            !renderTargets.IsInitialized())
+            !renderTargets.IsInitialized() ||
+            !descriptors.IsInitialized())
         {
             error = "Graphics pipeline registry dependencies must be initialized.";
             return false;
@@ -272,6 +266,7 @@ namespace Katz::Render
         m_context = &context;
         m_shaders = &shaders;
         m_renderTargets = &renderTargets;
+        m_descriptors = &descriptors;
         m_maximumPipelineCount = maximumPipelineCount;
 
         return true;
@@ -288,6 +283,16 @@ namespace Katz::Render
             }
 
             slot.variants.clear();
+
+            if (m_descriptors != nullptr)
+            {
+                for (DescriptorSetLayoutHandle layout : slot.desc.descriptorSetLayouts)
+                {
+                    std::string ignoredError;
+                    (void)m_descriptors->ReleaseLayoutReference(layout, ignoredError);
+                }
+            }
+
             slot.active = false;
             slot.desc = {};
             slot.vertexShaderDesc = {};
@@ -302,6 +307,7 @@ namespace Katz::Render
         m_context = nullptr;
         m_shaders = nullptr;
         m_renderTargets = nullptr;
+        m_descriptors = nullptr;
         m_maximumPipelineCount = 0U;
     }
 
@@ -312,7 +318,9 @@ namespace Katz::Render
             m_shaders != nullptr &&
             m_shaders->IsInitialized() &&
             m_renderTargets != nullptr &&
-            m_renderTargets->IsInitialized();
+            m_renderTargets->IsInitialized() &&
+            m_descriptors != nullptr &&
+            m_descriptors->IsInitialized();
     }
 
     std::uint32_t VulkanGraphicsPipelineRegistry::NextGeneration(
@@ -359,6 +367,14 @@ namespace Katz::Render
         if (!IsValidPipelineDescription(desc, validationError))
         {
             return {{}, std::move(validationError)};
+        }
+
+        for (DescriptorSetLayoutHandle layout : desc.descriptorSetLayouts)
+        {
+            if (!m_descriptors->IsDescriptorSetLayoutValid(layout))
+            {
+                return {{}, "Graphics pipeline contains an invalid or stale descriptor-set layout handle."};
+            }
         }
 
         const std::optional<ShaderDesc> vertexDesc =
@@ -412,8 +428,12 @@ namespace Katz::Render
             return {{}, "Vulkan graphics pipeline handle capacity exhausted."};
         }
 
+        std::vector<DescriptorSetLayoutHandle> acquiredLayouts;
+
         try
         {
+            acquiredLayouts.reserve(desc.descriptorSetLayouts.size());
+
             // Copy aligned words so shader handles can be destroyed immediately
             // after pipeline creation without invalidating future variants.
             std::vector<std::uint32_t> vertexWords(
@@ -437,6 +457,28 @@ namespace Katz::Render
             GraphicsPipelineDesc storedDesc = desc;
             ShaderDesc storedVertexDesc = *vertexDesc;
             ShaderDesc storedFragmentDesc = *fragmentDesc;
+
+            for (DescriptorSetLayoutHandle layout : desc.descriptorSetLayouts)
+            {
+                std::string referenceError;
+
+                if (!m_descriptors->AcquireLayoutReference(layout, referenceError))
+                {
+                    for (DescriptorSetLayoutHandle acquired : acquiredLayouts)
+                    {
+                        std::string ignoredError;
+                        (void)m_descriptors->ReleaseLayoutReference(acquired, ignoredError);
+                    }
+
+                    return {
+                        {},
+                        "Failed to retain a graphics pipeline descriptor-set layout: " +
+                            referenceError
+                    };
+                }
+
+                acquiredLayouts.push_back(layout);
+            }
 
             const bool reusingSlot = !m_freeSlots.empty();
             const std::uint32_t index = reusingSlot
@@ -468,6 +510,12 @@ namespace Katz::Render
         }
         catch (const std::exception& exception)
         {
+            for (DescriptorSetLayoutHandle acquired : acquiredLayouts)
+            {
+                std::string ignoredError;
+                (void)m_descriptors->ReleaseLayoutReference(acquired, ignoredError);
+            }
+
             return {
                 {},
                 std::string("Vulkan graphics pipeline creation failed: ") +
@@ -515,6 +563,13 @@ namespace Katz::Render
         }
 
         slot.variants.clear();
+
+        for (DescriptorSetLayoutHandle layout : slot.desc.descriptorSetLayouts)
+        {
+            std::string ignoredError;
+            (void)m_descriptors->ReleaseLayoutReference(layout, ignoredError);
+        }
+
         slot.desc = {};
         slot.vertexShaderDesc = {};
         slot.fragmentShaderDesc = {};
@@ -638,6 +693,21 @@ namespace Katz::Render
             variant.target = target;
 
             VulkanPipelineLayoutDesc layoutDesc{};
+            layoutDesc.setLayouts.reserve(slot.desc.descriptorSetLayouts.size());
+
+            for (DescriptorSetLayoutHandle layoutHandle : slot.desc.descriptorSetLayouts)
+            {
+                const VulkanDescriptorSetLayout* nativeLayout =
+                    m_descriptors->GetNativeLayout(layoutHandle);
+
+                if (nativeLayout == nullptr)
+                {
+                    error = "Graphics pipeline descriptor-set layout became invalid.";
+                    return VK_NULL_HANDLE;
+                }
+
+                layoutDesc.setLayouts.push_back(nativeLayout);
+            }
 
             if (!variant.layout.Initialize(
                 *m_context,
@@ -679,6 +749,40 @@ namespace Katz::Render
                 exception.what();
             return VK_NULL_HANDLE;
         }
+    }
+
+    VkPipelineLayout VulkanGraphicsPipelineRegistry::GetNativePipelineLayout(
+        GraphicsPipelineHandle handle,
+        RenderTargetHandle target,
+        std::string& error
+    )
+    {
+        error.clear();
+
+        if (GetNativePipeline(handle, target, error) == VK_NULL_HANDLE)
+        {
+            return VK_NULL_HANDLE;
+        }
+
+        if (!IsHandleValid(handle))
+        {
+            error = "Invalid or stale graphics pipeline handle.";
+            return VK_NULL_HANDLE;
+        }
+
+        const PipelineSlot& slot = m_slots[handle.index];
+
+        for (const NativeVariant& variant : slot.variants)
+        {
+            if (variant.target.index == target.index &&
+                variant.target.generation == target.generation)
+            {
+                return variant.layout.GetHandle();
+            }
+        }
+
+        error = "Native graphics pipeline layout was not created.";
+        return VK_NULL_HANDLE;
     }
 
     void VulkanGraphicsPipelineRegistry::ReleaseRenderTarget(

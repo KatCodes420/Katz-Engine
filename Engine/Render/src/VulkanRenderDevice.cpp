@@ -204,6 +204,16 @@ namespace Katz::Render
             return false;
         }
 
+        if (!m_samplers.Initialize(
+            m_context,
+            desc.maximumSamplerCount,
+            error
+        ))
+        {
+            Shutdown();
+            return false;
+        }
+
         if (!m_shaders.Initialize(
             m_context,
             desc.maximumShaderBytes,
@@ -237,10 +247,27 @@ namespace Katz::Render
             return false;
         }
 
+        if (!m_descriptors.Initialize(
+            m_context,
+            m_buffers,
+            m_textures,
+            m_samplers,
+            desc.maximumDescriptorSetLayoutCount,
+            desc.maximumDescriptorSetCount,
+            desc.maximumDescriptorBindingsPerSet,
+            desc.maximumDescriptorElementsPerSet,
+            error
+        ))
+        {
+            Shutdown();
+            return false;
+        }
+
         if (!m_graphicsPipelines.Initialize(
             m_context,
             m_shaders,
             m_renderTargets,
+            m_descriptors,
             desc.maximumGraphicsPipelineCount,
             error
         ))
@@ -279,8 +306,10 @@ namespace Katz::Render
         m_frameFence.Shutdown();
         m_graphicsPipelines.Shutdown();
         m_renderTargets.Shutdown();
+        m_descriptors.Shutdown();
         m_textures.Shutdown();
         m_shaders.Shutdown();
+        m_samplers.Shutdown();
         m_buffers.Shutdown();
         m_context.Shutdown();
 
@@ -298,9 +327,11 @@ namespace Katz::Render
             m_commandPool.IsInitialized() &&
             m_frameFence.IsInitialized() &&
             m_buffers.IsInitialized() &&
+            m_samplers.IsInitialized() &&
             m_shaders.IsInitialized() &&
             m_textures.IsInitialized() &&
             m_renderTargets.IsInitialized() &&
+            m_descriptors.IsInitialized() &&
             m_graphicsPipelines.IsInitialized();
     }
 
@@ -552,10 +583,53 @@ namespace Katz::Render
         return true;
     }
 
+    bool VulkanRenderDevice::AreDescriptorSetsBoundForPipeline() const
+    {
+        if (!m_graphicsPipelines.IsGraphicsPipelineValid(
+            m_boundGraphicsPipeline
+        ))
+        {
+            return false;
+        }
+
+        const auto pipelineDesc =
+            m_graphicsPipelines.GetGraphicsPipelineDesc(m_boundGraphicsPipeline);
+
+        if (!pipelineDesc.has_value() ||
+            m_boundDescriptorSets.size() != pipelineDesc->descriptorSetLayouts.size())
+        {
+            return false;
+        }
+
+        for (std::size_t index = 0U;
+             index < pipelineDesc->descriptorSetLayouts.size();
+             ++index)
+        {
+            const DescriptorSetHandle set = m_boundDescriptorSets[index];
+
+            if (!m_descriptors.IsDescriptorSetValid(set) ||
+                !m_descriptors.IsDescriptorSetComplete(set))
+            {
+                return false;
+            }
+
+            const auto actualLayout = m_descriptors.GetDescriptorSetLayout(set);
+
+            if (!actualLayout.has_value() ||
+                *actualLayout != pipelineDesc->descriptorSetLayouts[index])
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     void VulkanRenderDevice::ResetRenderState() noexcept
     {
         m_boundRenderTarget = {};
         m_boundGraphicsPipeline = {};
+        m_boundDescriptorSets.clear();
 
         m_boundVertexBuffer = {};
         m_boundVertexBufferOffset = 0U;
@@ -714,6 +788,12 @@ namespace Katz::Render
             return false;
         }
 
+        if (!AreDescriptorSetsBoundForPipeline())
+        {
+            error = "Draw requires all pipeline descriptor sets to be bound and complete.";
+            return false;
+        }
+
         const std::optional<RenderTargetDesc> targetDesc =
             m_renderTargets.GetRenderTargetDesc(m_boundRenderTarget);
 
@@ -849,6 +929,12 @@ namespace Katz::Render
         if (!pipelineDesc.has_value())
         {
             error = "Failed to retrieve the bound graphics pipeline description.";
+            return false;
+        }
+
+        if (!AreDescriptorSetsBoundForPipeline())
+        {
+            error = "Draw requires all pipeline descriptor sets to be bound and complete.";
             return false;
         }
 
@@ -1300,6 +1386,7 @@ namespace Katz::Render
         }
 
         VkPipeline pipelineToBind = VK_NULL_HANDLE;
+        VkPipelineLayout pipelineLayoutToBind = VK_NULL_HANDLE;
 
         if (m_boundGraphicsPipeline.IsValid())
         {
@@ -1308,6 +1395,16 @@ namespace Katz::Render
             ))
             {
                 error = "The bound graphics pipeline is no longer valid.";
+                return false;
+            }
+
+            const auto pipelineDesc =
+                m_graphicsPipelines.GetGraphicsPipelineDesc(m_boundGraphicsPipeline);
+
+            if (!pipelineDesc.has_value() ||
+                m_boundDescriptorSets.size() != pipelineDesc->descriptorSetLayouts.size())
+            {
+                error = "Bound descriptor-set state does not match the graphics pipeline.";
                 return false;
             }
 
@@ -1320,6 +1417,57 @@ namespace Katz::Render
             if (pipelineToBind == VK_NULL_HANDLE)
             {
                 return false;
+            }
+
+            pipelineLayoutToBind = m_graphicsPipelines.GetNativePipelineLayout(
+                m_boundGraphicsPipeline,
+                handle,
+                error
+            );
+
+            if (pipelineLayoutToBind == VK_NULL_HANDLE)
+            {
+                return false;
+            }
+
+            // Validate retained bindings before ending the current render pass.
+            // Empty slots are permitted until a draw is attempted.
+            for (std::size_t index = 0U;
+                 index < m_boundDescriptorSets.size();
+                 ++index)
+            {
+                const DescriptorSetHandle setHandle = m_boundDescriptorSets[index];
+
+                if (!setHandle.IsValid())
+                {
+                    continue;
+                }
+
+                if (!m_descriptors.IsDescriptorSetValid(setHandle) ||
+                    !m_descriptors.IsDescriptorSetComplete(setHandle))
+                {
+                    error = "A retained descriptor set is no longer valid or complete.";
+                    return false;
+                }
+
+                const auto setLayout =
+                    m_descriptors.GetDescriptorSetLayout(setHandle);
+
+                if (!setLayout.has_value() ||
+                    *setLayout != pipelineDesc->descriptorSetLayouts[index])
+                {
+                    error = "A retained descriptor set is incompatible with the graphics pipeline.";
+                    return false;
+                }
+
+                const VulkanDescriptorSet* nativeSet =
+                    m_descriptors.GetNativeSet(setHandle);
+
+                if (nativeSet == nullptr || !nativeSet->IsInitialized())
+                {
+                    error = "A retained descriptor set has no valid native Vulkan set.";
+                    return false;
+                }
             }
         }
 
@@ -1378,6 +1526,35 @@ namespace Katz::Render
                 VK_PIPELINE_BIND_POINT_GRAPHICS,
                 pipelineToBind
             );
+
+            // Pipeline layouts are target-variant-specific. Rebind every
+            // retained descriptor set after binding the new native pipeline.
+            for (std::size_t index = 0U;
+                 index < m_boundDescriptorSets.size();
+                 ++index)
+            {
+                const DescriptorSetHandle setHandle = m_boundDescriptorSets[index];
+
+                if (!setHandle.IsValid())
+                {
+                    continue;
+                }
+
+                const VulkanDescriptorSet* nativeSet =
+                    m_descriptors.GetNativeSet(setHandle);
+                const VkDescriptorSet nativeHandle = nativeSet->GetHandle();
+
+                vkCmdBindDescriptorSets(
+                    commandBuffer,
+                    VK_PIPELINE_BIND_POINT_GRAPHICS,
+                    pipelineLayoutToBind,
+                    static_cast<std::uint32_t>(index),
+                    1U,
+                    &nativeHandle,
+                    0U,
+                    nullptr
+                );
+            }
         }
 
         // A newly bound target starts with a full-size viewport and scissor.
@@ -1707,69 +1884,304 @@ namespace Katz::Render
         return true;
     }
 
-    DescriptorSetLayoutCreateResult VulkanRenderDevice::CreateDescriptorSetLayout(const DescriptorSetLayoutDesc&)
+    DescriptorSetLayoutCreateResult VulkanRenderDevice::CreateDescriptorSetLayout(
+        const DescriptorSetLayoutDesc& desc
+    )
     {
-        return UnsupportedCreate<DescriptorSetLayoutCreateResult>("CreateDescriptorSetLayout");
+        if (!IsInitialized())
+        {
+            return {{}, "Cannot create a descriptor-set layout before Vulkan device initialization."};
+        }
+
+        return m_descriptors.CreateDescriptorSetLayout(desc);
     }
 
-    bool VulkanRenderDevice::DestroyDescriptorSetLayout(DescriptorSetLayoutHandle, std::string& error)
+    bool VulkanRenderDevice::DestroyDescriptorSetLayout(
+        DescriptorSetLayoutHandle handle,
+        std::string& error
+    )
     {
-        return Unsupported(error, "DestroyDescriptorSetLayout");
+        error.clear();
+
+        if (!IsInitialized())
+        {
+            error = "Cannot destroy a descriptor-set layout before Vulkan device initialization.";
+            return false;
+        }
+
+        return m_descriptors.DestroyDescriptorSetLayout(handle, error);
     }
 
-    bool VulkanRenderDevice::IsDescriptorSetLayoutValid(DescriptorSetLayoutHandle) const noexcept
+    bool VulkanRenderDevice::IsDescriptorSetLayoutValid(
+        DescriptorSetLayoutHandle handle
+    ) const noexcept
     {
-        return false;
+        return IsInitialized() &&
+            m_descriptors.IsDescriptorSetLayoutValid(handle);
     }
 
-    std::optional<DescriptorSetLayoutDesc> VulkanRenderDevice::GetDescriptorSetLayoutDesc(DescriptorSetLayoutHandle) const
+    std::optional<DescriptorSetLayoutDesc>
+    VulkanRenderDevice::GetDescriptorSetLayoutDesc(
+        DescriptorSetLayoutHandle handle
+    ) const
     {
-        return std::nullopt;
+        if (!IsInitialized())
+        {
+            return std::nullopt;
+        }
+
+        return m_descriptors.GetDescriptorSetLayoutDesc(handle);
     }
 
-    DescriptorSetCreateResult VulkanRenderDevice::CreateDescriptorSet(DescriptorSetLayoutHandle)
+    DescriptorSetCreateResult VulkanRenderDevice::CreateDescriptorSet(
+        DescriptorSetLayoutHandle layout
+    )
     {
-        return UnsupportedCreate<DescriptorSetCreateResult>("CreateDescriptorSet");
+        if (!IsInitialized())
+        {
+            return {{}, "Cannot create a descriptor set before Vulkan device initialization."};
+        }
+
+        return m_descriptors.CreateDescriptorSet(layout);
     }
 
-    bool VulkanRenderDevice::DestroyDescriptorSet(DescriptorSetHandle, std::string& error)
+    bool VulkanRenderDevice::DestroyDescriptorSet(
+        DescriptorSetHandle handle,
+        std::string& error
+    )
     {
-        return Unsupported(error, "DestroyDescriptorSet");
+        error.clear();
+
+        if (!IsInitialized())
+        {
+            error = "Cannot destroy a descriptor set before Vulkan device initialization.";
+            return false;
+        }
+
+        if (m_frameActive || m_submissionPending)
+        {
+            error = "Cannot destroy descriptor sets while a frame is active or pending.";
+            return false;
+        }
+
+        return m_descriptors.DestroyDescriptorSet(handle, error);
     }
 
-    bool VulkanRenderDevice::IsDescriptorSetValid(DescriptorSetHandle) const noexcept
+    bool VulkanRenderDevice::IsDescriptorSetValid(
+        DescriptorSetHandle handle
+    ) const noexcept
     {
-        return false;
+        return IsInitialized() && m_descriptors.IsDescriptorSetValid(handle);
     }
 
-    bool VulkanRenderDevice::IsDescriptorSetComplete(DescriptorSetHandle) const noexcept
+    bool VulkanRenderDevice::IsDescriptorSetComplete(
+        DescriptorSetHandle handle
+    ) const noexcept
     {
-        return false;
+        return IsInitialized() && m_descriptors.IsDescriptorSetComplete(handle);
     }
 
-    std::optional<DescriptorSetLayoutHandle> VulkanRenderDevice::GetDescriptorSetLayout(DescriptorSetHandle) const noexcept
+    std::optional<DescriptorSetLayoutHandle>
+    VulkanRenderDevice::GetDescriptorSetLayout(
+        DescriptorSetHandle handle
+    ) const noexcept
     {
-        return std::nullopt;
+        if (!IsInitialized())
+        {
+            return std::nullopt;
+        }
+
+        return m_descriptors.GetDescriptorSetLayout(handle);
     }
 
-    bool VulkanRenderDevice::WriteDescriptorBuffer(DescriptorSetHandle, std::uint32_t, std::uint32_t, BufferHandle, std::uint64_t, std::uint64_t, std::string& error)
+    bool VulkanRenderDevice::WriteDescriptorBuffer(
+        DescriptorSetHandle set,
+        std::uint32_t binding,
+        std::uint32_t arrayElement,
+        BufferHandle buffer,
+        std::uint64_t offset,
+        std::uint64_t range,
+        std::string& error
+    )
     {
-        return Unsupported(error, "WriteDescriptorBuffer");
+        error.clear();
+
+        if (!IsInitialized())
+        {
+            error = "Cannot write a descriptor before Vulkan device initialization.";
+            return false;
+        }
+
+        if (m_frameActive || m_submissionPending)
+        {
+            error = "Descriptor resources can only be updated outside an active or pending frame.";
+            return false;
+        }
+
+        return m_descriptors.WriteDescriptorBuffer(
+            set, binding, arrayElement, buffer, offset, range, error
+        );
     }
 
-    bool VulkanRenderDevice::WriteDescriptorTexture(DescriptorSetHandle, std::uint32_t, std::uint32_t, TextureHandle, std::string& error)
+    bool VulkanRenderDevice::WriteDescriptorTexture(
+        DescriptorSetHandle set,
+        std::uint32_t binding,
+        std::uint32_t arrayElement,
+        TextureHandle texture,
+        std::string& error
+    )
     {
-        return Unsupported(error, "WriteDescriptorTexture");
+        error.clear();
+
+        if (!IsInitialized())
+        {
+            error = "Cannot write a descriptor before Vulkan device initialization.";
+            return false;
+        }
+
+        if (m_frameActive || m_submissionPending)
+        {
+            error = "Descriptor resources can only be updated outside an active or pending frame.";
+            return false;
+        }
+
+        return m_descriptors.WriteDescriptorTexture(
+            set, binding, arrayElement, texture, error
+        );
     }
 
-    bool VulkanRenderDevice::WriteDescriptorSampler(DescriptorSetHandle, std::uint32_t, std::uint32_t, SamplerHandle, std::string& error)
+    bool VulkanRenderDevice::WriteDescriptorSampler(
+        DescriptorSetHandle set,
+        std::uint32_t binding,
+        std::uint32_t arrayElement,
+        SamplerHandle sampler,
+        std::string& error
+    )
     {
-        return Unsupported(error, "WriteDescriptorSampler");
+        error.clear();
+
+        if (!IsInitialized())
+        {
+            error = "Cannot write a descriptor before Vulkan device initialization.";
+            return false;
+        }
+
+        if (m_frameActive || m_submissionPending)
+        {
+            error = "Descriptor resources can only be updated outside an active or pending frame.";
+            return false;
+        }
+
+        return m_descriptors.WriteDescriptorSampler(
+            set, binding, arrayElement, sampler, error
+        );
     }
 
-    bool VulkanRenderDevice::BindDescriptorSet(std::uint32_t, DescriptorSetHandle, std::string& error)
+    bool VulkanRenderDevice::BindDescriptorSet(
+        std::uint32_t setIndex,
+        DescriptorSetHandle setHandle,
+        std::string& error
+    )
     {
-        return Unsupported(error, "BindDescriptorSet");
+        error.clear();
+
+        if (!IsInitialized() || !m_frameActive)
+        {
+            error = "Descriptor set binding requires an initialized device and active frame.";
+            return false;
+        }
+
+        if (!m_graphicsPipelines.IsGraphicsPipelineValid(m_boundGraphicsPipeline))
+        {
+            error = "Descriptor set binding requires a bound graphics pipeline.";
+            return false;
+        }
+
+        if (!m_descriptors.IsDescriptorSetValid(setHandle))
+        {
+            error = "Invalid or stale descriptor set handle.";
+            return false;
+        }
+
+        const auto pipelineDesc =
+            m_graphicsPipelines.GetGraphicsPipelineDesc(m_boundGraphicsPipeline);
+
+        if (!pipelineDesc.has_value())
+        {
+            error = "Failed to retrieve the bound graphics pipeline description.";
+            return false;
+        }
+
+        if (setIndex >= pipelineDesc->descriptorSetLayouts.size() ||
+            setIndex >= m_boundDescriptorSets.size())
+        {
+            error = "Descriptor set index is not present in the pipeline layout.";
+            return false;
+        }
+
+        const auto setLayout = m_descriptors.GetDescriptorSetLayout(setHandle);
+
+        if (!setLayout.has_value() ||
+            *setLayout != pipelineDesc->descriptorSetLayouts[setIndex])
+        {
+            error = "Descriptor set layout is incompatible with the pipeline.";
+            return false;
+        }
+
+        if (!m_descriptors.IsDescriptorSetComplete(setHandle))
+        {
+            error = "Descriptor set contains uninitialized or invalid resources.";
+            return false;
+        }
+
+        if (m_recordingStats.commandCount ==
+            std::numeric_limits<std::uint64_t>::max())
+        {
+            error = "Vulkan frame command counter capacity exhausted.";
+            return false;
+        }
+
+        // If a target is active, issue the native Vulkan binding now.
+        // Otherwise retain the logical binding until a target is selected.
+        if (m_renderPassActive)
+        {
+            const VkPipelineLayout nativeLayout =
+                m_graphicsPipelines.GetNativePipelineLayout(
+                    m_boundGraphicsPipeline,
+                    m_boundRenderTarget,
+                    error
+                );
+
+            if (nativeLayout == VK_NULL_HANDLE)
+            {
+                return false;
+            }
+
+            const VulkanDescriptorSet* nativeSet =
+                m_descriptors.GetNativeSet(setHandle);
+
+            if (nativeSet == nullptr || !nativeSet->IsInitialized())
+            {
+                error = "Descriptor set does not expose a valid native Vulkan set.";
+                return false;
+            }
+
+            const VkDescriptorSet nativeHandle = nativeSet->GetHandle();
+
+            vkCmdBindDescriptorSets(
+                m_commandBuffers.front(),
+                VK_PIPELINE_BIND_POINT_GRAPHICS,
+                nativeLayout,
+                setIndex,
+                1U,
+                &nativeHandle,
+                0U,
+                nullptr
+            );
+        }
+
+        m_boundDescriptorSets[setIndex] = setHandle;
+        return RecordCommandCount(error);
     }
 
     GraphicsPipelineCreateResult VulkanRenderDevice::CreateGraphicsPipeline(
@@ -1859,6 +2271,28 @@ namespace Katz::Render
             return false;
         }
 
+        const auto pipelineDesc =
+            m_graphicsPipelines.GetGraphicsPipelineDesc(handle);
+
+        if (!pipelineDesc.has_value())
+        {
+            error = "Failed to retrieve graphics pipeline description.";
+            return false;
+        }
+
+        std::vector<DescriptorSetHandle> newBoundSets;
+
+        try
+        {
+            newBoundSets.resize(pipelineDesc->descriptorSetLayouts.size());
+        }
+        catch (const std::exception& exception)
+        {
+            error = std::string("Failed to prepare graphics pipeline descriptor state: ") +
+                exception.what();
+            return false;
+        }
+
         // Binding may precede the render target. In that case the target bind
         // will lazily create and bind the compatible native variant.
         if (m_renderPassActive)
@@ -1888,6 +2322,8 @@ namespace Katz::Render
         }
 
         m_boundGraphicsPipeline = handle;
+        m_boundDescriptorSets.swap(newBoundSets);
+
         return RecordCommandCount(error);
     }
 
@@ -1939,24 +2375,57 @@ namespace Katz::Render
         return m_shaders.GetShaderDesc(handle);
     }
 
-    SamplerCreateResult VulkanRenderDevice::CreateSampler(const SamplerDesc&)
+    SamplerCreateResult VulkanRenderDevice::CreateSampler(
+        const SamplerDesc& desc
+    )
     {
-        return UnsupportedCreate<SamplerCreateResult>("CreateSampler");
+        if (!IsInitialized())
+        {
+            return {{}, "Cannot create a sampler before Vulkan device initialization."};
+        }
+
+        return m_samplers.CreateSampler(desc);
     }
 
-    bool VulkanRenderDevice::DestroySampler(SamplerHandle, std::string& error)
+    bool VulkanRenderDevice::DestroySampler(
+        SamplerHandle handle,
+        std::string& error
+    )
     {
-        return Unsupported(error, "DestroySampler");
+        error.clear();
+
+        if (!IsInitialized())
+        {
+            error = "Cannot destroy a sampler before Vulkan device initialization.";
+            return false;
+        }
+
+        if (m_frameActive || m_submissionPending)
+        {
+            error = "Cannot destroy a sampler while a frame is active or pending.";
+            return false;
+        }
+
+        return m_samplers.DestroySampler(handle, error);
     }
 
-    bool VulkanRenderDevice::IsSamplerValid(SamplerHandle) const noexcept
+    bool VulkanRenderDevice::IsSamplerValid(
+        SamplerHandle handle
+    ) const noexcept
     {
-        return false;
+        return IsInitialized() && m_samplers.IsSamplerValid(handle);
     }
 
-    std::optional<SamplerDesc> VulkanRenderDevice::GetSamplerDesc(SamplerHandle) const noexcept
+    std::optional<SamplerDesc> VulkanRenderDevice::GetSamplerDesc(
+        SamplerHandle handle
+    ) const noexcept
     {
-        return std::nullopt;
+        if (!IsInitialized())
+        {
+            return std::nullopt;
+        }
+
+        return m_samplers.GetSamplerDesc(handle);
     }
 
     TextureCreateResult VulkanRenderDevice::CreateTexture(

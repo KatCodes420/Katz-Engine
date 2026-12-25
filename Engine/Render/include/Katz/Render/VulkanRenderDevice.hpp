@@ -8,6 +8,8 @@
 #include <Katz/Render/VulkanRenderTargetRegistry.hpp>
 #include <Katz/Render/VulkanGraphicsPipelineRegistry.hpp>
 #include <Katz/Render/VulkanContext.hpp>
+#include <Katz/Render/VulkanSamplerRegistry.hpp>
+#include <Katz/Render/VulkanDescriptorRegistry.hpp>
 
 #include <cstdint>
 #include <vector>
@@ -301,6 +303,7 @@ namespace Katz::Render
 
     private:
         [[nodiscard]] bool RecordCommandCount(std::string& error);
+        [[nodiscard]] bool AreDescriptorSetsBoundForPipeline() const;
         void ResetRenderState() noexcept;
 
         VulkanContext m_context;
@@ -308,9 +311,11 @@ namespace Katz::Render
         std::vector<VkCommandBuffer> m_commandBuffers;
         VulkanFence m_frameFence;
         VulkanBufferRegistry m_buffers;
+        VulkanSamplerRegistry m_samplers;
         VulkanShaderRegistry m_shaders;
         VulkanTextureRegistry m_textures;
         VulkanRenderTargetRegistry m_renderTargets;
+        VulkanDescriptorRegistry m_descriptors;
         VulkanGraphicsPipelineRegistry m_graphicsPipelines;
 
         RenderDeviceDesc m_desc{};
@@ -321,6 +326,7 @@ namespace Katz::Render
 
         RenderTargetHandle m_boundRenderTarget{};
         GraphicsPipelineHandle m_boundGraphicsPipeline{};
+        std::vector<DescriptorSetHandle> m_boundDescriptorSets;
 
         BufferHandle m_boundVertexBuffer{};
         std::uint64_t m_boundVertexBufferOffset{0U};

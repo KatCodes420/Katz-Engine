@@ -292,6 +292,14 @@ namespace Katz::Render
             return false;
         }
 
+        BufferSlot& slot = m_slots[handle.index];
+
+        if (slot.referenceCount != 0U)
+        {
+            error = "Cannot destroy a buffer while it is referenced by another resource.";
+            return false;
+        }
+
         // Reserve before releasing the Vulkan allocation so a bookkeeping
         // allocation failure cannot leave a half-destroyed registry entry.
         try
@@ -305,10 +313,9 @@ namespace Katz::Render
             return false;
         }
 
-        BufferSlot& slot = m_slots[handle.index];
-
         slot.buffer.Shutdown();
         slot.desc = {};
+        slot.referenceCount = 0U;
         slot.active = false;
         slot.generation = NextGeneration(slot.generation);
 
@@ -358,6 +365,68 @@ namespace Katz::Render
         }
 
         return &m_slots[handle.index].buffer;
+    }
+
+    bool VulkanBufferRegistry::AcquireReference(
+        BufferHandle handle,
+        std::string& error
+    )
+    {
+        error.clear();
+
+        if (!IsInitialized() || !IsHandleValid(handle))
+        {
+            error = "Cannot reference an invalid or stale Vulkan buffer handle.";
+            return false;
+        }
+
+        BufferSlot& slot = m_slots[handle.index];
+
+        if (slot.referenceCount == std::numeric_limits<std::uint32_t>::max())
+        {
+            error = "Vulkan buffer reference count capacity exhausted.";
+            return false;
+        }
+
+        ++slot.referenceCount;
+        return true;
+    }
+
+    bool VulkanBufferRegistry::ReleaseReference(
+        BufferHandle handle,
+        std::string& error
+    )
+    {
+        error.clear();
+
+        if (!IsInitialized() || !IsHandleValid(handle))
+        {
+            error = "Cannot release a reference to an invalid or stale Vulkan buffer.";
+            return false;
+        }
+
+        BufferSlot& slot = m_slots[handle.index];
+
+        if (slot.referenceCount == 0U)
+        {
+            error = "Vulkan buffer has no external references to release.";
+            return false;
+        }
+
+        --slot.referenceCount;
+        return true;
+    }
+
+    std::uint32_t VulkanBufferRegistry::GetReferenceCount(
+        BufferHandle handle
+    ) const noexcept
+    {
+        if (!IsInitialized() || !IsHandleValid(handle))
+        {
+            return 0U;
+        }
+
+        return m_slots[handle.index].referenceCount;
     }
 
     std::size_t VulkanBufferRegistry::GetActiveBufferCount() const noexcept

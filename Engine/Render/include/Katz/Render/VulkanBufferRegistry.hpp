@@ -52,6 +52,20 @@ namespace Katz::Render
             BufferHandle handle
         ) const noexcept;
 
+        [[nodiscard]] bool AcquireReference(
+            BufferHandle handle,
+            std::string& error
+        );
+
+        [[nodiscard]] bool ReleaseReference(
+            BufferHandle handle,
+            std::string& error
+        );
+
+        [[nodiscard]] std::uint32_t GetReferenceCount(
+            BufferHandle handle
+        ) const noexcept;
+
         [[nodiscard]] std::optional<BufferDesc> GetBufferDesc(
             BufferHandle handle
         ) const noexcept;
@@ -73,6 +87,7 @@ namespace Katz::Render
         {
             std::uint32_t generation{1U};
             bool active{false};
+            std::uint32_t referenceCount{0U};
             BufferDesc desc{};
             VulkanBuffer buffer;
         };
