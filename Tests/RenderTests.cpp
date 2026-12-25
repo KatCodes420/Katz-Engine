@@ -8,6 +8,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdlib>
+#include <cmath>
 #include <cstring>
 #include <iostream>
 #include <limits>
@@ -168,7 +169,7 @@ int main()
     // Initialize.
     RenderDeviceDesc deviceDesc;
     deviceDesc.applicationName = "Katz Engine Renderer Tests";
-    deviceDesc.maximumBufferBytes = 256U;
+    deviceDesc.maximumBufferBytes = 512U;
     deviceDesc.maximumTextureBytes = 128U;
     deviceDesc.maximumTextureDimension2D = 64U;
     deviceDesc.maximumSamplerCount = 2U;
@@ -259,7 +260,7 @@ int main()
         return EXIT_FAILURE;
 
     BufferDesc oversizedBuffer = bufferDesc;
-    oversizedBuffer.sizeBytes = 257U;
+    oversizedBuffer.sizeBytes = 513U;
 
     if (!Check(
         !device.CreateBuffer(oversizedBuffer).Succeeded(),
@@ -2082,6 +2083,18 @@ int main()
     lightingSettings.pointLights[0].attenuationLinear = 0.08F;
     lightingSettings.pointLights[0].attenuationQuadratic = 0.02F;
 
+    lightingSettings.spotLightCount = 1U;
+    lightingSettings.spotLights[0].position = {4.0F, 5.0F, 6.0F};
+    lightingSettings.spotLights[0].direction = {0.0F, -2.0F, 0.0F};
+    lightingSettings.spotLights[0].color = {0.7F, 0.8F, 1.0F};
+    lightingSettings.spotLights[0].intensity = 3.0F;
+    lightingSettings.spotLights[0].range = 18.0F;
+    lightingSettings.spotLights[0].innerConeAngleRadians = 0.25F;
+    lightingSettings.spotLights[0].outerConeAngleRadians = 0.50F;
+    lightingSettings.spotLights[0].attenuationConstant = 0.8F;
+    lightingSettings.spotLights[0].attenuationLinear = 0.07F;
+    lightingSettings.spotLights[0].attenuationQuadratic = 0.015F;
+
     Katz::Render::LightingUniformData lightingUniformData{};
 
     if (!Check(
@@ -2113,13 +2126,27 @@ int main()
         lightingUniformData.surfaceResponse[0] == 0.20F &&
         lightingUniformData.surfaceResponse[1] == 0.85F &&
         lightingUniformData.surfaceResponse[2] == 1.0F &&
-        lightingUniformData.surfaceResponse[3] == 0.0F &&
+        lightingUniformData.surfaceResponse[3] == 1.0F &&
         lightingUniformData.pointLights[0].positionRange[0] == 1.0F &&
         lightingUniformData.pointLights[0].positionRange[1] == 2.0F &&
         lightingUniformData.pointLights[0].positionRange[2] == 3.0F &&
         lightingUniformData.pointLights[0].positionRange[3] == 12.0F &&
         lightingUniformData.pointLights[0].colorIntensity[3] == 2.0F &&
-        lightingUniformData.pointLights[0].attenuation[0] == 1.0F,
+        lightingUniformData.pointLights[0].attenuation[0] == 1.0F &&
+        lightingUniformData.surfaceResponse[3] == 1.0F &&
+        lightingUniformData.spotLights[0].positionRange[0] == 4.0F &&
+        lightingUniformData.spotLights[0].positionRange[1] == 5.0F &&
+        lightingUniformData.spotLights[0].positionRange[2] == 6.0F &&
+        lightingUniformData.spotLights[0].positionRange[3] == 18.0F &&
+        std::abs(lightingUniformData.spotLights[0].directionOuterCos[1] + 1.0F) < 1.0e-5F &&
+        std::abs(
+            lightingUniformData.spotLights[0].directionOuterCos[3] -
+            std::cos(0.50F)
+        ) < 1.0e-5F &&
+        std::abs(
+            lightingUniformData.spotLights[0].attenuationInnerCos[3] -
+            std::cos(0.25F)
+        ) < 1.0e-5F,
         "Lighting uniforms should contain a normalized direction and configured light response."
     ))
         return EXIT_FAILURE;
@@ -2194,6 +2221,49 @@ int main()
         ) &&
         !error.empty(),
         "Point light counts above the supported maximum must be rejected."
+    ))
+        return EXIT_FAILURE;
+
+    invalidLightingSettings = lightingSettings;
+    invalidLightingSettings.spotLights[0].direction = {0.0F, 0.0F, 0.0F};
+
+    if (!Check(
+        !Katz::Render::BuildLightingUniformData(
+            invalidLightingSettings,
+            lightingUniformData,
+            error
+        ) &&
+        !error.empty(),
+        "Spotlights with a zero direction must be rejected."
+    ))
+        return EXIT_FAILURE;
+
+    invalidLightingSettings = lightingSettings;
+    invalidLightingSettings.spotLights[0].innerConeAngleRadians = 0.70F;
+
+    if (!Check(
+        !Katz::Render::BuildLightingUniformData(
+            invalidLightingSettings,
+            lightingUniformData,
+            error
+        ) &&
+        !error.empty(),
+        "Spotlights with invalid inner and outer cone angles must be rejected."
+    ))
+        return EXIT_FAILURE;
+
+    invalidLightingSettings = lightingSettings;
+    invalidLightingSettings.spotLightCount =
+        Katz::Render::MaximumSpotLights + 1U;
+
+    if (!Check(
+        !Katz::Render::BuildLightingUniformData(
+            invalidLightingSettings,
+            lightingUniformData,
+            error
+        ) &&
+        !error.empty(),
+        "Spotlight counts above the supported maximum must be rejected."
     ))
         return EXIT_FAILURE;
 

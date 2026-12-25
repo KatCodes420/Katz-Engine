@@ -311,7 +311,7 @@ namespace
             {-60.0F, -1.05F,  60.0F},
             { 60.0F, -1.05F,  60.0F},
             { 60.0F, -1.05F, -60.0F}
-        }}, {0.16F, 0.55F, 0.20F}, {0.0F, 1.0F, 0.0F});
+        }}, {0.12F, 0.38F, 0.16F}, {0.0F, 1.0F, 0.0F});
 
         // World-space grid: five-unit spacing.
         constexpr float gridY = -1.035F;
@@ -752,22 +752,53 @@ int main()
         {-3.0F, 2.5F, 2.0F};
     lightingSettings.pointLights[0].color =
         {1.0F, 0.28F, 0.18F};
-    lightingSettings.pointLights[0].intensity = 1.6F;
+    lightingSettings.pointLights[0].intensity = 1.2F;
     lightingSettings.pointLights[0].range = 11.0F;
 
     lightingSettings.pointLights[1].position =
         {3.0F, 1.8F, 1.0F};
     lightingSettings.pointLights[1].color =
         {0.18F, 0.42F, 1.0F};
-    lightingSettings.pointLights[1].intensity = 1.6F;
+    lightingSettings.pointLights[1].intensity = 1.2F;
     lightingSettings.pointLights[1].range = 11.0F;
 
     lightingSettings.pointLights[2].position =
         {0.0F, 3.0F, -4.0F};
     lightingSettings.pointLights[2].color =
         {1.0F, 0.72F, 0.24F};
-    lightingSettings.pointLights[2].intensity = 1.2F;
+    lightingSettings.pointLights[2].intensity = 0.9F;
     lightingSettings.pointLights[2].range = 13.0F;
+
+    // Two spotlights: a cool overhead beam and a warm side beam.
+    lightingSettings.spotLightCount = 2U;
+
+    lightingSettings.spotLights[0].position =
+        {0.0F, 6.0F, 0.0F};
+    lightingSettings.spotLights[0].direction =
+        {0.0F, -1.0F, 0.0F};
+    lightingSettings.spotLights[0].color =
+        {0.75F, 0.86F, 1.0F};
+    lightingSettings.spotLights[0].intensity = 1.2F;
+    lightingSettings.spotLights[0].range = 16.0F;
+    lightingSettings.spotLights[0].innerConeAngleRadians = 0.18F;
+    lightingSettings.spotLights[0].outerConeAngleRadians = 0.45F;
+    lightingSettings.spotLights[0].attenuationConstant = 1.0F;
+    lightingSettings.spotLights[0].attenuationLinear = 0.08F;
+    lightingSettings.spotLights[0].attenuationQuadratic = 0.025F;
+
+    lightingSettings.spotLights[1].position =
+        {-5.0F, 4.0F, 3.0F};
+    lightingSettings.spotLights[1].direction =
+        {5.0F, -4.0F, -3.0F};
+    lightingSettings.spotLights[1].color =
+        {1.0F, 0.42F, 0.18F};
+    lightingSettings.spotLights[1].intensity = 0.95F;
+    lightingSettings.spotLights[1].range = 14.0F;
+    lightingSettings.spotLights[1].innerConeAngleRadians = 0.16F;
+    lightingSettings.spotLights[1].outerConeAngleRadians = 0.42F;
+    lightingSettings.spotLights[1].attenuationConstant = 1.0F;
+    lightingSettings.spotLights[1].attenuationLinear = 0.09F;
+    lightingSettings.spotLights[1].attenuationQuadratic = 0.03F;
 
     if (!Render::WriteLightingUniformBuffer(
         renderDevice,

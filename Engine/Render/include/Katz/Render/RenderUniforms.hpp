@@ -27,8 +27,8 @@ namespace Katz::Render
     };
 
     inline constexpr std::size_t MaximumPointLights = 4U;
+    inline constexpr std::size_t MaximumSpotLights = 4U;
 
-    // Three std140-compatible vec4 values per point light.
     struct alignas(16) PointLightUniformData final
     {
         std::array<float, 4U> positionRange{};
@@ -36,13 +36,21 @@ namespace Katz::Render
         std::array<float, 4U> attenuation{};
     };
 
-    // std140-compatible lighting data shared by all scene materials.
+    struct alignas(16) SpotLightUniformData final
+    {
+        std::array<float, 4U> positionRange{};
+        std::array<float, 4U> directionOuterCos{};
+        std::array<float, 4U> colorIntensity{};
+        std::array<float, 4U> attenuationInnerCos{};
+    };
+
     struct alignas(16) LightingUniformData final
     {
         std::array<float, 4U> lightDirection{};
         std::array<float, 4U> lightColorIntensity{};
         std::array<float, 4U> surfaceResponse{};
         std::array<PointLightUniformData, MaximumPointLights> pointLights{};
+        std::array<SpotLightUniformData, MaximumSpotLights> spotLights{};
     };
 
     struct PointLightSettings final
@@ -51,6 +59,20 @@ namespace Katz::Render
         Math::Vector3 color{1.0F, 1.0F, 1.0F};
         float intensity{1.0F};
         float range{12.0F};
+        float attenuationConstant{1.0F};
+        float attenuationLinear{0.09F};
+        float attenuationQuadratic{0.032F};
+    };
+
+    struct SpotLightSettings final
+    {
+        Math::Vector3 position{};
+        Math::Vector3 direction{0.0F, -1.0F, 0.0F};
+        Math::Vector3 color{1.0F, 1.0F, 1.0F};
+        float intensity{1.0F};
+        float range{12.0F};
+        float innerConeAngleRadians{0.35F};
+        float outerConeAngleRadians{0.60F};
         float attenuationConstant{1.0F};
         float attenuationLinear{0.09F};
         float attenuationQuadratic{0.032F};
@@ -66,6 +88,8 @@ namespace Katz::Render
         float diffuseStrength{1.0F};
         std::array<PointLightSettings, MaximumPointLights> pointLights{};
         std::size_t pointLightCount{0U};
+        std::array<SpotLightSettings, MaximumSpotLights> spotLights{};
+        std::size_t spotLightCount{0U};
     };
 
     static_assert(sizeof(PointLightUniformData) == 48U);
@@ -73,7 +97,12 @@ namespace Katz::Render
     static_assert(std::is_standard_layout_v<PointLightUniformData>);
     static_assert(std::is_trivially_copyable_v<PointLightUniformData>);
 
-    static_assert(sizeof(LightingUniformData) == 240U);
+    static_assert(sizeof(SpotLightUniformData) == 64U);
+    static_assert(alignof(SpotLightUniformData) == 16U);
+    static_assert(std::is_standard_layout_v<SpotLightUniformData>);
+    static_assert(std::is_trivially_copyable_v<SpotLightUniformData>);
+
+    static_assert(sizeof(LightingUniformData) == 496U);
     static_assert(alignof(LightingUniformData) == 16U);
     static_assert(std::is_standard_layout_v<LightingUniformData>);
     static_assert(std::is_trivially_copyable_v<LightingUniformData>);

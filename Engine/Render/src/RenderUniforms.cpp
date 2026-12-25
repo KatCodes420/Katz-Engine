@@ -146,6 +146,12 @@ namespace Katz::Render
             return false;
         }
 
+        if (settings.spotLightCount > MaximumSpotLights)
+        {
+            error = "Spotlight count exceeds the supported maximum.";
+            return false;
+        }
+
         const Math::Vector3& direction = settings.lightDirection;
         const Math::Vector3& color = settings.lightColor;
 
@@ -225,6 +231,80 @@ namespace Katz::Render
             }
         }
 
+        for (std::size_t index = 0U;
+             index < settings.spotLightCount;
+             ++index)
+        {
+            const SpotLightSettings& spot = settings.spotLights[index];
+            const Math::Vector3& position = spot.position;
+            const Math::Vector3& spotDirection = spot.direction;
+            const Math::Vector3& spotColor = spot.color;
+
+            if (!std::isfinite(position.x) ||
+                !std::isfinite(position.y) ||
+                !std::isfinite(position.z) ||
+                !std::isfinite(spotDirection.x) ||
+                !std::isfinite(spotDirection.y) ||
+                !std::isfinite(spotDirection.z) ||
+                !std::isfinite(spotColor.x) ||
+                !std::isfinite(spotColor.y) ||
+                !std::isfinite(spotColor.z) ||
+                !std::isfinite(spot.intensity) ||
+                !std::isfinite(spot.range) ||
+                !std::isfinite(spot.innerConeAngleRadians) ||
+                !std::isfinite(spot.outerConeAngleRadians) ||
+                !std::isfinite(spot.attenuationConstant) ||
+                !std::isfinite(spot.attenuationLinear) ||
+                !std::isfinite(spot.attenuationQuadratic))
+            {
+                error = "Spotlight settings must contain only finite values.";
+                return false;
+            }
+
+            if (spotColor.x < 0.0F ||
+                spotColor.y < 0.0F ||
+                spotColor.z < 0.0F ||
+                spot.intensity < 0.0F ||
+                spot.range <= 0.0F)
+            {
+                error = "Spotlight color and intensity must be non-negative and range must be positive.";
+                return false;
+            }
+
+            constexpr float maximumConeAngleRadians = 1.57079632679F;
+
+            if (spot.innerConeAngleRadians < 0.0F ||
+                spot.outerConeAngleRadians <= spot.innerConeAngleRadians ||
+                spot.outerConeAngleRadians > maximumConeAngleRadians)
+            {
+                error = "Spotlight cone angles must satisfy 0 <= inner < outer <= 90 degrees.";
+                return false;
+            }
+
+            if (spot.attenuationConstant < 0.0F ||
+                spot.attenuationLinear < 0.0F ||
+                spot.attenuationQuadratic < 0.0F ||
+                (spot.attenuationConstant == 0.0F &&
+                 spot.attenuationLinear == 0.0F &&
+                 spot.attenuationQuadratic == 0.0F))
+            {
+                error = "Spotlight attenuation must have non-negative coefficients and at least one positive coefficient.";
+                return false;
+            }
+
+            const double spotDirectionLength = std::sqrt(
+                static_cast<double>(spotDirection.x) * spotDirection.x +
+                static_cast<double>(spotDirection.y) * spotDirection.y +
+                static_cast<double>(spotDirection.z) * spotDirection.z
+            );
+
+            if (!std::isfinite(spotDirectionLength) || spotDirectionLength <= 1.0e-8)
+            {
+                error = "Spotlight direction must have a finite, non-zero length.";
+                return false;
+            }
+        }
+
         const double directionLength = std::sqrt(
             static_cast<double>(direction.x) * direction.x +
             static_cast<double>(direction.y) * direction.y +
@@ -290,6 +370,54 @@ namespace Katz::Render
                 0.0F
             };
         }
+
+        for (std::size_t index = 0U;
+             index < settings.spotLightCount;
+             ++index)
+        {
+            const SpotLightSettings& spot = settings.spotLights[index];
+            SpotLightUniformData& packed = candidate.spotLights[index];
+
+            const double spotDirectionLength = std::sqrt(
+                static_cast<double>(spot.direction.x) * spot.direction.x +
+                static_cast<double>(spot.direction.y) * spot.direction.y +
+                static_cast<double>(spot.direction.z) * spot.direction.z
+            );
+
+            const float spotInverseLength =
+                static_cast<float>(1.0 / spotDirectionLength);
+
+            packed.positionRange = {
+                spot.position.x,
+                spot.position.y,
+                spot.position.z,
+                spot.range
+            };
+
+            packed.directionOuterCos = {
+                spot.direction.x * spotInverseLength,
+                spot.direction.y * spotInverseLength,
+                spot.direction.z * spotInverseLength,
+                std::cos(spot.outerConeAngleRadians)
+            };
+
+            packed.colorIntensity = {
+                spot.color.x,
+                spot.color.y,
+                spot.color.z,
+                spot.intensity
+            };
+
+            packed.attenuationInnerCos = {
+                spot.attenuationConstant,
+                spot.attenuationLinear,
+                spot.attenuationQuadratic,
+                std::cos(spot.innerConeAngleRadians)
+            };
+        }
+
+        candidate.surfaceResponse[3U] =
+            static_cast<float>(settings.spotLightCount);
 
         output = candidate;
         return true;
