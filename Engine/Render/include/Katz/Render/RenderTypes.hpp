@@ -108,6 +108,67 @@ namespace Katz::Render
         CompareOperation compareOperation{CompareOperation::Less};
     };
 
+
+    enum class BlendFactor : std::uint8_t
+    {
+        Zero,
+        One,
+        SourceColor,
+        OneMinusSourceColor,
+        DestinationColor,
+        OneMinusDestinationColor,
+        SourceAlpha,
+        OneMinusSourceAlpha,
+        DestinationAlpha,
+        OneMinusDestinationAlpha,
+        SourceAlphaSaturate
+    };
+
+    enum class BlendOperation : std::uint8_t
+    {
+        Add,
+        Subtract,
+        ReverseSubtract,
+        Min,
+        Max
+    };
+
+    enum class ColorWriteMask : std::uint8_t
+    {
+        None  = 0U,
+        Red   = 1U << 0U,
+        Green = 1U << 1U,
+        Blue  = 1U << 2U,
+        Alpha = 1U << 3U,
+        All   = 0x0FU
+    };
+
+    [[nodiscard]] inline constexpr ColorWriteMask operator|(
+        ColorWriteMask lhs,
+        ColorWriteMask rhs
+    ) noexcept
+    {
+        return static_cast<ColorWriteMask>(
+            static_cast<std::uint8_t>(lhs) |
+            static_cast<std::uint8_t>(rhs)
+        );
+    }
+
+    struct ColorBlendState final
+    {
+        bool enabled{false};
+
+        BlendFactor sourceColorFactor{BlendFactor::One};
+        BlendFactor destinationColorFactor{BlendFactor::Zero};
+        BlendOperation colorOperation{BlendOperation::Add};
+
+        BlendFactor sourceAlphaFactor{BlendFactor::One};
+        BlendFactor destinationAlphaFactor{BlendFactor::Zero};
+        BlendOperation alphaOperation{BlendOperation::Add};
+
+        ColorWriteMask writeMask{ColorWriteMask::All};
+    };
+
     enum class ShaderStage : std::uint8_t
     {
         Vertex,
@@ -296,6 +357,7 @@ namespace Katz::Render
         VertexInputLayout vertexInput{};
         RasterizationState rasterization{};
         DepthState depthState{};
+        ColorBlendState colorBlend{};
     };
 
     struct RenderTargetDesc final

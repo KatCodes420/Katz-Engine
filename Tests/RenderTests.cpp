@@ -45,6 +45,9 @@ int main()
     using Katz::Render::CullMode;
     using Katz::Render::FrontFace;
     using Katz::Render::CompareOperation;
+    using Katz::Render::BlendFactor;
+    using Katz::Render::BlendOperation;
+    using Katz::Render::ColorWriteMask;
     using Katz::Render::VertexAttributeDesc;
     using Katz::Render::VertexAttributeFormat;
     using Katz::Render::VertexInputLayout;
@@ -929,6 +932,20 @@ int main()
     pipelineDesc.depthState.compareOperation =
         CompareOperation::GreaterOrEqual;
 
+    pipelineDesc.colorBlend.enabled = true;
+    pipelineDesc.colorBlend.sourceColorFactor =
+        BlendFactor::SourceAlpha;
+    pipelineDesc.colorBlend.destinationColorFactor =
+        BlendFactor::OneMinusSourceAlpha;
+    pipelineDesc.colorBlend.colorOperation = BlendOperation::Add;
+    pipelineDesc.colorBlend.sourceAlphaFactor = BlendFactor::One;
+    pipelineDesc.colorBlend.destinationAlphaFactor = BlendFactor::Zero;
+    pipelineDesc.colorBlend.alphaOperation = BlendOperation::Max;
+    pipelineDesc.colorBlend.writeMask =
+        ColorWriteMask::Red |
+        ColorWriteMask::Green |
+        ColorWriteMask::Alpha;
+
     GraphicsPipelineDesc invalidVertexPipeline = pipelineDesc;
     invalidVertexPipeline.vertexShader = secondShader.handle;
     invalidVertexPipeline.fragmentShader = vertexPipelineShader.handle;
@@ -995,6 +1012,66 @@ int main()
     if (!Check(
         !device.CreateGraphicsPipeline(invalidDepthComparePipeline).Succeeded(),
         "Unsupported depth comparison operations must be rejected."
+    ))
+        return EXIT_FAILURE;
+
+    GraphicsPipelineDesc invalidSourceBlendFactorPipeline = pipelineDesc;
+    invalidSourceBlendFactorPipeline.colorBlend.sourceColorFactor =
+        static_cast<BlendFactor>(255U);
+
+    if (!Check(
+        !device.CreateGraphicsPipeline(
+            invalidSourceBlendFactorPipeline
+        ).Succeeded(),
+        "Unsupported source color blend factors must be rejected."
+    ))
+        return EXIT_FAILURE;
+
+    GraphicsPipelineDesc invalidDestinationBlendFactorPipeline = pipelineDesc;
+    invalidDestinationBlendFactorPipeline.colorBlend.destinationAlphaFactor =
+        static_cast<BlendFactor>(255U);
+
+    if (!Check(
+        !device.CreateGraphicsPipeline(
+            invalidDestinationBlendFactorPipeline
+        ).Succeeded(),
+        "Unsupported destination alpha blend factors must be rejected."
+    ))
+        return EXIT_FAILURE;
+
+    GraphicsPipelineDesc invalidColorBlendOperationPipeline = pipelineDesc;
+    invalidColorBlendOperationPipeline.colorBlend.colorOperation =
+        static_cast<BlendOperation>(255U);
+
+    if (!Check(
+        !device.CreateGraphicsPipeline(
+            invalidColorBlendOperationPipeline
+        ).Succeeded(),
+        "Unsupported color blend operations must be rejected."
+    ))
+        return EXIT_FAILURE;
+
+    GraphicsPipelineDesc invalidAlphaBlendOperationPipeline = pipelineDesc;
+    invalidAlphaBlendOperationPipeline.colorBlend.alphaOperation =
+        static_cast<BlendOperation>(255U);
+
+    if (!Check(
+        !device.CreateGraphicsPipeline(
+            invalidAlphaBlendOperationPipeline
+        ).Succeeded(),
+        "Unsupported alpha blend operations must be rejected."
+    ))
+        return EXIT_FAILURE;
+
+    GraphicsPipelineDesc invalidColorWriteMaskPipeline = pipelineDesc;
+    invalidColorWriteMaskPipeline.colorBlend.writeMask =
+        static_cast<ColorWriteMask>(0x10U);
+
+    if (!Check(
+        !device.CreateGraphicsPipeline(
+            invalidColorWriteMaskPipeline
+        ).Succeeded(),
+        "Color write masks containing unsupported bits must be rejected."
     ))
         return EXIT_FAILURE;
 
@@ -1112,14 +1189,32 @@ int main()
         storedPipelineDescription->depthState.testEnable &&
         storedPipelineDescription->depthState.writeEnable &&
         storedPipelineDescription->depthState.compareOperation ==
-            CompareOperation::GreaterOrEqual,
-        "Pipeline vertex input, rasterization, and depth state should be preserved."
+            CompareOperation::GreaterOrEqual &&
+        storedPipelineDescription->colorBlend.enabled &&
+        storedPipelineDescription->colorBlend.sourceColorFactor ==
+            BlendFactor::SourceAlpha &&
+        storedPipelineDescription->colorBlend.destinationColorFactor ==
+            BlendFactor::OneMinusSourceAlpha &&
+        storedPipelineDescription->colorBlend.colorOperation ==
+            BlendOperation::Add &&
+        storedPipelineDescription->colorBlend.sourceAlphaFactor ==
+            BlendFactor::One &&
+        storedPipelineDescription->colorBlend.destinationAlphaFactor ==
+            BlendFactor::Zero &&
+        storedPipelineDescription->colorBlend.alphaOperation ==
+            BlendOperation::Max &&
+        storedPipelineDescription->colorBlend.writeMask ==
+            (ColorWriteMask::Red |
+             ColorWriteMask::Green |
+             ColorWriteMask::Alpha),
+        "Pipeline vertex, rasterization, depth, and blend states should be preserved."
     ))
         return EXIT_FAILURE;
 
     GraphicsPipelineDesc secondPipelineDesc = pipelineDesc;
     secondPipelineDesc.topology = PrimitiveTopology::LineList;
     secondPipelineDesc.depthState = {};
+    secondPipelineDesc.colorBlend = {};
 
     const auto secondPipeline =
         device.CreateGraphicsPipeline(secondPipelineDesc);
@@ -1127,6 +1222,26 @@ int main()
     if (!Check(
         secondPipeline.Succeeded(),
         "A second graphics pipeline within the device limit should succeed."
+    ))
+        return EXIT_FAILURE;
+
+    const auto storedSecondPipelineDescription =
+        device.GetGraphicsPipelineDesc(secondPipeline.handle);
+
+    if (!Check(
+        storedSecondPipelineDescription.has_value() &&
+        !storedSecondPipelineDescription->colorBlend.enabled &&
+        storedSecondPipelineDescription->colorBlend.sourceColorFactor ==
+            BlendFactor::One &&
+        storedSecondPipelineDescription->colorBlend.destinationColorFactor ==
+            BlendFactor::Zero &&
+        storedSecondPipelineDescription->colorBlend.colorOperation ==
+            BlendOperation::Add &&
+        storedSecondPipelineDescription->colorBlend.alphaOperation ==
+            BlendOperation::Add &&
+        storedSecondPipelineDescription->colorBlend.writeMask ==
+            ColorWriteMask::All,
+        "Default color blend state should be preserved."
     ))
         return EXIT_FAILURE;
 

@@ -102,6 +102,52 @@ namespace Katz::Render
             return false;
         }
 
+        bool IsValidBlendFactor(BlendFactor factor) noexcept
+        {
+            switch (factor)
+            {
+                case BlendFactor::Zero:
+                case BlendFactor::One:
+                case BlendFactor::SourceColor:
+                case BlendFactor::OneMinusSourceColor:
+                case BlendFactor::DestinationColor:
+                case BlendFactor::OneMinusDestinationColor:
+                case BlendFactor::SourceAlpha:
+                case BlendFactor::OneMinusSourceAlpha:
+                case BlendFactor::DestinationAlpha:
+                case BlendFactor::OneMinusDestinationAlpha:
+                case BlendFactor::SourceAlphaSaturate:
+                    return true;
+            }
+
+            return false;
+        }
+
+        bool IsValidBlendOperation(
+            BlendOperation operation
+        ) noexcept
+        {
+            switch (operation)
+            {
+                case BlendOperation::Add:
+                case BlendOperation::Subtract:
+                case BlendOperation::ReverseSubtract:
+                case BlendOperation::Min:
+                case BlendOperation::Max:
+                    return true;
+            }
+
+            return false;
+        }
+
+        bool IsValidColorWriteMask(ColorWriteMask mask) noexcept
+        {
+            constexpr std::uint8_t validBits = 0x0FU;
+
+            const auto value = static_cast<std::uint8_t>(mask);
+            return (value & static_cast<std::uint8_t>(~validBits)) == 0U;
+        }
+
         bool IsValidShaderStage(ShaderStage stage) noexcept
         {
             switch (stage)
@@ -1968,6 +2014,22 @@ namespace Katz::Render
             return {
                 {},
                 "Graphics pipeline contains an invalid depth comparison operation."
+            };
+        }
+
+        const ColorBlendState& blend = desc.colorBlend;
+
+        if (!IsValidBlendFactor(blend.sourceColorFactor) ||
+            !IsValidBlendFactor(blend.destinationColorFactor) ||
+            !IsValidBlendFactor(blend.sourceAlphaFactor) ||
+            !IsValidBlendFactor(blend.destinationAlphaFactor) ||
+            !IsValidBlendOperation(blend.colorOperation) ||
+            !IsValidBlendOperation(blend.alphaOperation) ||
+            !IsValidColorWriteMask(blend.writeMask))
+        {
+            return {
+                {},
+                "Graphics pipeline contains invalid color blend state."
             };
         }
 
