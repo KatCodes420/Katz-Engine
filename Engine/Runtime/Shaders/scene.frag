@@ -3,6 +3,7 @@
 layout(location = 0) in vec3 inColor;
 layout(location = 1) in vec3 inWorldNormal;
 layout(location = 2) in vec3 inWorldPosition;
+layout(location = 3) in float inViewDepth;
 
 struct PointLight
 {
@@ -30,7 +31,8 @@ layout(set = 2, binding = 0, std140) uniform LightingBlock
 
 layout(set = 3, binding = 0, std140) uniform ShadowCameraBlock
 {
-    mat4 lightViewProjection;
+    mat4 directionalLightViewProjection[3];
+    vec4 directionalCascadeSplits;
     vec4 pointLightPositionRange;
     mat4 pointLightViewProjection[6];
     mat4 spotLightViewProjection;
@@ -46,12 +48,42 @@ layout(set = 4, binding = 5) uniform texture2D pointShadowPositiveZDepth;
 layout(set = 4, binding = 6) uniform texture2D pointShadowNegativeZDepth;
 layout(set = 4, binding = 7) uniform sampler shadowDepthSampler;
 layout(set = 4, binding = 8) uniform texture2D spotShadowDepthTexture;
+layout(set = 4, binding = 9) uniform texture2D directionalCascade1Depth;
+layout(set = 4, binding = 10) uniform texture2D directionalCascade2Depth;
 
 layout(location = 0) out vec4 outColor;
 
-float CalculateDirectionalShadowVisibility(vec3 normal)
+float SampleDirectionalShadowDepth(int cascade, vec2 uv)
 {
-    vec4 lightClip = shadowData.lightViewProjection *
+    if (cascade == 0)
+    {
+        return texture(
+            sampler2D(shadowDepthTexture, shadowDepthSampler),
+            uv
+        ).r;
+    }
+
+    if (cascade == 1)
+    {
+        return texture(
+            sampler2D(directionalCascade1Depth, shadowDepthSampler),
+            uv
+        ).r;
+    }
+
+    return texture(
+        sampler2D(directionalCascade2Depth, shadowDepthSampler),
+        uv
+    ).r;
+}
+
+float CalculateDirectionalShadowVisibilityForCascade(
+    vec3 normal,
+    int cascade
+)
+{
+    vec4 lightClip =
+        shadowData.directionalLightViewProjection[cascade] *
         vec4(inWorldPosition, 1.0);
 
     if (lightClip.w <= 0.0001)
@@ -89,7 +121,6 @@ float CalculateDirectionalShadowVisibility(vec3 normal)
     float visibility = 0.0;
     float totalWeight = 0.0;
 
-    // Weighted tent filter: nine samples, sixteen total weight.
     for (int y = -1; y <= 1; ++y)
     {
         for (int x = -1; x <= 1; ++x)
@@ -101,10 +132,10 @@ float CalculateDirectionalShadowVisibility(vec3 normal)
             vec2 sampleUv = shadowUv +
                 vec2(float(x), float(y)) * texelSize * 1.25;
 
-            float closestDepth = texture(
-                sampler2D(shadowDepthTexture, shadowDepthSampler),
+            float closestDepth = SampleDirectionalShadowDepth(
+                cascade,
                 sampleUv
-            ).r;
+            );
 
             float sampleVisibility =
                 projected.z - bias <= closestDepth ? 1.0 : 0.0;
@@ -115,6 +146,65 @@ float CalculateDirectionalShadowVisibility(vec3 normal)
     }
 
     return visibility / totalWeight;
+}
+
+float CalculateDirectionalShadowVisibility(vec3 normal)
+{
+    float firstSplit = shadowData.directionalCascadeSplits.x;
+    float secondSplit = shadowData.directionalCascadeSplits.y;
+    float farDistance = shadowData.directionalCascadeSplits.z;
+
+    if (inViewDepth > farDistance)
+    {
+        return 1.0;
+    }
+
+    float firstBlendWidth = firstSplit * 0.08;
+    float secondBlendWidth = secondSplit * 0.08;
+
+    if (inViewDepth < firstSplit - firstBlendWidth)
+    {
+        return CalculateDirectionalShadowVisibilityForCascade(normal, 0);
+    }
+
+    if (inViewDepth < firstSplit + firstBlendWidth)
+    {
+        float nearVisibility =
+            CalculateDirectionalShadowVisibilityForCascade(normal, 0);
+        float farVisibility =
+            CalculateDirectionalShadowVisibilityForCascade(normal, 1);
+
+        float blend = smoothstep(
+            firstSplit - firstBlendWidth,
+            firstSplit + firstBlendWidth,
+            inViewDepth
+        );
+
+        return mix(nearVisibility, farVisibility, blend);
+    }
+
+    if (inViewDepth < secondSplit - secondBlendWidth)
+    {
+        return CalculateDirectionalShadowVisibilityForCascade(normal, 1);
+    }
+
+    if (inViewDepth < secondSplit + secondBlendWidth)
+    {
+        float nearVisibility =
+            CalculateDirectionalShadowVisibilityForCascade(normal, 1);
+        float farVisibility =
+            CalculateDirectionalShadowVisibilityForCascade(normal, 2);
+
+        float blend = smoothstep(
+            secondSplit - secondBlendWidth,
+            secondSplit + secondBlendWidth,
+            inViewDepth
+        );
+
+        return mix(nearVisibility, farVisibility, blend);
+    }
+
+    return CalculateDirectionalShadowVisibilityForCascade(normal, 2);
 }
 
 float SamplePointShadowDepth(int face, vec2 uv)

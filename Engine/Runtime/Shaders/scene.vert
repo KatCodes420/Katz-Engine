@@ -18,6 +18,7 @@ layout(set = 1, binding = 0, std140) uniform ObjectBlock
 layout(location = 0) out vec3 outColor;
 layout(location = 1) out vec3 outWorldNormal;
 layout(location = 2) out vec3 outWorldPosition;
+layout(location = 3) out float outViewDepth;
 
 void main()
 {
@@ -25,6 +26,8 @@ void main()
 
     vec4 worldPosition = model * vec4(inPosition, 1.0);
     gl_Position = cameraData.viewProjection * worldPosition;
+    // For this perspective camera, clip-space W is positive view depth.
+    outViewDepth = gl_Position.w;
 
     mat3 normalMatrix = transpose(inverse(mat3(model)));
     outWorldNormal = normalize(normalMatrix * inNormal);

@@ -38,6 +38,8 @@
 
 namespace
 {
+    namespace Math = Katz::Math;
+
     struct RuntimeVertex final
     {
         float x;
@@ -53,14 +55,168 @@ namespace
 
     struct alignas(16) PointShadowUniformData final
     {
-        std::array<float, 16U> directionalLightViewProjection{};
+        std::array<std::array<float, 16U>, 3U>
+            directionalLightViewProjection{};
+        std::array<float, 4U> directionalCascadeSplits{};
         std::array<float, 4U> pointLightPositionRange{};
         std::array<std::array<float, 16U>, 6U> pointLightViewProjection{};
         std::array<float, 16U> spotLightViewProjection{};
         std::array<float, 4U> spotLightPositionRange{};
     };
 
-    static_assert(sizeof(PointShadowUniformData) == 544U);
+    static_assert(sizeof(PointShadowUniformData) == 688U);
+
+    bool BuildDirectionalCascadeCameraDesc(
+        const Math::Camera& viewCamera,
+        const Math::Vector3& rawLightDirection,
+        float nearDistance,
+        float farDistance,
+        std::uint32_t shadowResolution,
+        Math::CameraDesc& output,
+        std::string& error
+    )
+    {
+        error.clear();
+
+        const Math::CameraDesc& viewDesc = viewCamera.GetDesc();
+
+        if (!viewCamera.IsValid() ||
+            viewDesc.projectionType != Math::CameraProjectionType::Perspective ||
+            !std::isfinite(viewDesc.verticalFovRadians) ||
+            viewDesc.verticalFovRadians <= 0.0F ||
+            viewDesc.verticalFovRadians >= 3.13F ||
+            !std::isfinite(viewDesc.aspectRatio) ||
+            viewDesc.aspectRatio <= 0.0F ||
+            !std::isfinite(nearDistance) ||
+            !std::isfinite(farDistance) ||
+            nearDistance <= 0.0F ||
+            farDistance <= nearDistance ||
+            shadowResolution == 0U)
+        {
+            error = "Invalid camera or frustum range for directional cascade.";
+            return false;
+        }
+
+        Math::Vector3 lightDirection{};
+        Math::Vector3 viewForward{};
+        Math::Vector3 viewRight{};
+        Math::Vector3 viewUp{};
+
+        if (!Math::TryNormalize(rawLightDirection, lightDirection) ||
+            !Math::TryNormalize(viewCamera.GetForward(), viewForward) ||
+            !Math::TryNormalize(viewCamera.GetRight(), viewRight) ||
+            !Math::TryNormalize(viewCamera.GetUp(), viewUp))
+        {
+            error = "Could not normalize a directional cascade basis vector.";
+            return false;
+        }
+
+        const float tangentHalfFov = std::tan(
+            viewDesc.verticalFovRadians * 0.5F
+        );
+
+        if (!std::isfinite(tangentHalfFov) || tangentHalfFov <= 0.0F)
+        {
+            error = "Perspective field of view is invalid for a cascade.";
+            return false;
+        }
+
+        const Math::Vector3 viewPosition = viewCamera.GetPosition();
+        const float middleDistance = (nearDistance + farDistance) * 0.5F;
+        const Math::Vector3 sliceCenter =
+            viewPosition + viewForward * middleDistance;
+
+        float maximumRadiusSquared = 0.0F;
+
+        for (float distance : {nearDistance, farDistance})
+        {
+            const float halfHeight = tangentHalfFov * distance;
+            const float halfWidth = halfHeight * viewDesc.aspectRatio;
+            const Math::Vector3 planeCenter =
+                viewPosition + viewForward * distance;
+
+            for (float verticalSign : {-1.0F, 1.0F})
+            {
+                for (float horizontalSign : {-1.0F, 1.0F})
+                {
+                    const Math::Vector3 corner =
+                        planeCenter +
+                        viewRight * (horizontalSign * halfWidth) +
+                        viewUp * (verticalSign * halfHeight);
+
+                    maximumRadiusSquared = std::max(
+                        maximumRadiusSquared,
+                        Math::LengthSquared(corner - sliceCenter)
+                    );
+                }
+            }
+        }
+
+        float radius = std::sqrt(maximumRadiusSquared);
+
+        if (!std::isfinite(radius) || radius <= 1.0e-4F)
+        {
+            error = "Directional cascade produced an invalid frustum radius.";
+            return false;
+        }
+
+        // Quantize the radius and leave a small margin for texel snapping.
+        radius = std::ceil(radius * 16.0F) / 16.0F;
+        radius *= 1.01F;
+
+        const Math::Vector3 lightForward = lightDirection * -1.0F;
+
+        const float pitch = std::asin(
+            std::clamp(lightForward.y, -1.0F, 1.0F)
+        );
+
+        const float yaw = std::atan2(
+            -lightForward.x,
+            -lightForward.z
+        );
+
+        const Math::Quaternion lightRotation =
+            Math::Quaternion::FromEulerRadians({
+                pitch,
+                yaw,
+                0.0F
+            });
+
+        const Math::Vector3 lightRight =
+            lightRotation.Rotate({1.0F, 0.0F, 0.0F});
+        const Math::Vector3 lightUp =
+            lightRotation.Rotate({0.0F, 1.0F, 0.0F});
+
+        const float worldUnitsPerTexel =
+            (2.0F * radius) / static_cast<float>(shadowResolution);
+
+        const float centerRight = Math::Dot(sliceCenter, lightRight);
+        const float centerUp = Math::Dot(sliceCenter, lightUp);
+
+        const float snappedRight =
+            std::round(centerRight / worldUnitsPerTexel) *
+            worldUnitsPerTexel;
+        const float snappedUp =
+            std::round(centerUp / worldUnitsPerTexel) *
+            worldUnitsPerTexel;
+
+        const Math::Vector3 snappedCenter =
+            sliceCenter +
+            lightRight * (snappedRight - centerRight) +
+            lightUp * (snappedUp - centerUp);
+
+        output = {};
+        output.transform.position =
+            snappedCenter + lightDirection * (radius * 2.0F + 10.0F);
+        output.transform.rotation = lightRotation;
+        output.projectionType = Math::CameraProjectionType::Orthographic;
+        output.orthographicWidth = radius * 2.0F;
+        output.orthographicHeight = radius * 2.0F;
+        output.nearPlane = 0.1F;
+        output.farPlane = radius * 4.0F + 20.0F;
+
+        return true;
+    }
 
     bool LoadSpirv(
         const std::filesystem::path& path,
@@ -881,6 +1037,16 @@ int main()
 
     // Create a sampled depth map and a small dummy color attachment.
     constexpr std::uint32_t shadowMapExtent = 1024U;
+    constexpr std::size_t directionalCascadeCount = 3U;
+    constexpr std::size_t directionalCascadeExtraCount =
+        directionalCascadeCount - 1U;
+
+    std::array<Render::TextureHandle, directionalCascadeExtraCount>
+        directionalCascadeDepthTextures{};
+    std::array<Render::TextureHandle, directionalCascadeExtraCount>
+        directionalCascadeColorTextures{};
+    std::array<Render::RenderTargetHandle, directionalCascadeExtraCount>
+        directionalCascadeRenderTargets{};
 
     Render::TextureDesc shadowDepthTextureDesc{};
     shadowDepthTextureDesc.width = shadowMapExtent;
@@ -928,6 +1094,55 @@ int main()
             "Shadow render target creation failed: " +
             shadowRenderTarget.error
         );
+    }
+
+    // The existing directional target is cascade zero. Create two more
+    // targets at the same resolution for the middle and far ranges.
+    for (std::size_t cascade = 0U;
+         cascade < directionalCascadeExtraCount;
+         ++cascade)
+    {
+        const Render::TextureCreateResult cascadeDepth =
+            renderDevice.CreateTexture(shadowDepthTextureDesc);
+
+        if (!cascadeDepth.Succeeded())
+        {
+            return setupFailure(
+                "Directional cascade depth texture creation failed: " +
+                cascadeDepth.error
+            );
+        }
+
+        const Render::TextureCreateResult cascadeColor =
+            renderDevice.CreateTexture(shadowColorTextureDesc);
+
+        if (!cascadeColor.Succeeded())
+        {
+            return setupFailure(
+                "Directional cascade color texture creation failed: " +
+                cascadeColor.error
+            );
+        }
+
+        Render::RenderTargetDesc cascadeTargetDesc{};
+        cascadeTargetDesc.colorAttachment = cascadeColor.handle;
+        cascadeTargetDesc.depthAttachment = cascadeDepth.handle;
+        cascadeTargetDesc.sampledDepthAttachment = true;
+
+        const Render::RenderTargetCreateResult cascadeTarget =
+            renderDevice.CreateRenderTarget(cascadeTargetDesc);
+
+        if (!cascadeTarget.Succeeded())
+        {
+            return setupFailure(
+                "Directional cascade render target creation failed: " +
+                cascadeTarget.error
+            );
+        }
+
+        directionalCascadeDepthTextures[cascade] = cascadeDepth.handle;
+        directionalCascadeColorTextures[cascade] = cascadeColor.handle;
+        directionalCascadeRenderTargets[cascade] = cascadeTarget.handle;
     }
 
     Render::SamplerDesc shadowSamplerDesc{};
@@ -1226,6 +1441,20 @@ int main()
         1U
     });
 
+    shadowTextureLayoutDesc.bindings.push_back({
+        9U,
+        Render::DescriptorResourceType::SampledTexture,
+        Render::ShaderStageFlags::Fragment,
+        1U
+    });
+
+    shadowTextureLayoutDesc.bindings.push_back({
+        10U,
+        Render::DescriptorResourceType::SampledTexture,
+        Render::ShaderStageFlags::Fragment,
+        1U
+    });
+
     const Render::DescriptorSetLayoutCreateResult shadowTextureLayout =
         renderDevice.CreateDescriptorSetLayout(shadowTextureLayoutDesc);
 
@@ -1288,6 +1517,44 @@ int main()
             "Shadow camera descriptor set creation failed: " +
             shadowCameraSet.error
         );
+    }
+
+    std::array<Render::BufferHandle, directionalCascadeExtraCount>
+        directionalCascadeCameraBuffers{};
+    std::array<Render::DescriptorSetHandle, directionalCascadeExtraCount>
+        directionalCascadeCameraSets{};
+
+    for (std::size_t cascade = 0U;
+         cascade < directionalCascadeExtraCount;
+         ++cascade)
+    {
+        const Render::BufferCreateResult cascadeCameraBuffer =
+            renderDevice.CreateBuffer(shadowCameraBufferDesc);
+
+        if (!cascadeCameraBuffer.Succeeded())
+        {
+            return setupFailure(
+                "Directional cascade camera buffer creation failed: " +
+                cascadeCameraBuffer.error
+            );
+        }
+
+        directionalCascadeCameraBuffers[cascade] =
+            cascadeCameraBuffer.handle;
+
+        const Render::DescriptorSetCreateResult cascadeCameraSet =
+            renderDevice.CreateDescriptorSet(uniformLayout.handle);
+
+        if (!cascadeCameraSet.Succeeded())
+        {
+            return setupFailure(
+                "Directional cascade camera descriptor creation failed: " +
+                cascadeCameraSet.error
+            );
+        }
+
+        directionalCascadeCameraSets[cascade] =
+            cascadeCameraSet.handle;
     }
 
     std::array<Render::DescriptorSetHandle, pointShadowFaceCount>
@@ -1413,6 +1680,27 @@ int main()
         );
     }
 
+    for (std::size_t cascade = 0U;
+         cascade < directionalCascadeExtraCount;
+         ++cascade)
+    {
+        if (!renderDevice.WriteDescriptorBuffer(
+            directionalCascadeCameraSets[cascade],
+            0U,
+            0U,
+            directionalCascadeCameraBuffers[cascade],
+            0U,
+            sizeof(Render::CameraUniformData),
+            error
+        ))
+        {
+            return setupFailure(
+                "Directional cascade camera descriptor write failed: " +
+                error
+            );
+        }
+    }
+
     if (!renderDevice.WriteDescriptorBuffer(
         shadowCameraFragmentSet.handle,
         0U,
@@ -1505,6 +1793,25 @@ int main()
         );
     }
 
+    for (std::size_t cascade = 0U;
+         cascade < directionalCascadeExtraCount;
+         ++cascade)
+    {
+        if (!renderDevice.WriteDescriptorTexture(
+            shadowTextureSet.handle,
+            static_cast<std::uint32_t>(cascade + 9U),
+            0U,
+            directionalCascadeDepthTextures[cascade],
+            error
+        ))
+        {
+            return setupFailure(
+                "Directional cascade texture descriptor write failed: " +
+                error
+            );
+        }
+    }
+
     if (!renderDevice.WriteDescriptorSampler(
         shadowTextureSet.handle,
         7U,
@@ -1537,6 +1844,20 @@ int main()
             return setupFailure(
                 "Point-shadow camera descriptor set is incomplete for face " +
                 std::to_string(face) + "."
+            );
+        }
+    }
+
+    for (std::size_t cascade = 0U;
+         cascade < directionalCascadeExtraCount;
+         ++cascade)
+    {
+        if (!renderDevice.IsDescriptorSetComplete(
+            directionalCascadeCameraSets[cascade]
+        ))
+        {
+            return setupFailure(
+                "Directional cascade camera descriptor set is incomplete."
             );
         }
     }
@@ -1722,6 +2043,67 @@ int main()
     {
         return setupFailure(
             "Shadow environment material creation failed: " + error
+        );
+    }
+
+    std::array<std::optional<Render::Material>, directionalCascadeExtraCount>
+        directionalCascadeCubeMaterials{};
+
+    std::array<std::optional<Render::Material>, directionalCascadeExtraCount>
+        directionalCascadeEnvironmentMaterials{};
+
+    for (std::size_t cascade = 0U;
+         cascade < directionalCascadeExtraCount;
+         ++cascade)
+    {
+        Render::MaterialDesc cascadeCubeMaterialDesc{};
+        cascadeCubeMaterialDesc.pipeline = shadowPipeline.handle;
+        cascadeCubeMaterialDesc.descriptorSets = {
+            directionalCascadeCameraSets[cascade],
+            objectSet.handle
+        };
+
+        auto cascadeCubeMaterial = Render::Material::Create(
+            renderDevice,
+            cascadeCubeMaterialDesc,
+            error
+        );
+
+        if (!cascadeCubeMaterial.has_value())
+        {
+            return setupFailure(
+                "Directional cascade cube material creation failed: " +
+                error
+            );
+        }
+
+        directionalCascadeCubeMaterials[cascade].emplace(
+            *cascadeCubeMaterial
+        );
+
+        Render::MaterialDesc cascadeEnvironmentMaterialDesc{};
+        cascadeEnvironmentMaterialDesc.pipeline = shadowPipeline.handle;
+        cascadeEnvironmentMaterialDesc.descriptorSets = {
+            directionalCascadeCameraSets[cascade],
+            environmentObjectSet.handle
+        };
+
+        auto cascadeEnvironmentMaterial = Render::Material::Create(
+            renderDevice,
+            cascadeEnvironmentMaterialDesc,
+            error
+        );
+
+        if (!cascadeEnvironmentMaterial.has_value())
+        {
+            return setupFailure(
+                "Directional cascade environment material creation failed: " +
+                error
+            );
+        }
+
+        directionalCascadeEnvironmentMaterials[cascade].emplace(
+            *cascadeEnvironmentMaterial
         );
     }
 
@@ -1935,6 +2317,60 @@ int main()
         );
     }
 
+    std::array<std::optional<Render::Renderable>, directionalCascadeExtraCount>
+        directionalCascadeCubeRenderables{};
+
+    std::array<std::optional<Render::Renderable>, directionalCascadeExtraCount>
+        directionalCascadeEnvironmentRenderables{};
+
+    for (std::size_t cascade = 0U;
+         cascade < directionalCascadeExtraCount;
+         ++cascade)
+    {
+        Render::RenderableDesc cascadeCubeDesc = shadowCubeRenderableDesc;
+        cascadeCubeDesc.material =
+            *directionalCascadeCubeMaterials[cascade];
+
+        auto cascadeCube = Render::Renderable::Create(
+            renderDevice,
+            cascadeCubeDesc,
+            error
+        );
+
+        if (!cascadeCube.has_value())
+        {
+            return setupFailure(
+                "Directional cascade cube renderable creation failed: " +
+                error
+            );
+        }
+
+        directionalCascadeCubeRenderables[cascade].emplace(*cascadeCube);
+
+        Render::RenderableDesc cascadeEnvironmentDesc =
+            shadowEnvironmentRenderableDesc;
+        cascadeEnvironmentDesc.material =
+            *directionalCascadeEnvironmentMaterials[cascade];
+
+        auto cascadeEnvironment = Render::Renderable::Create(
+            renderDevice,
+            cascadeEnvironmentDesc,
+            error
+        );
+
+        if (!cascadeEnvironment.has_value())
+        {
+            return setupFailure(
+                "Directional cascade environment renderable creation failed: " +
+                error
+            );
+        }
+
+        directionalCascadeEnvironmentRenderables[cascade].emplace(
+            *cascadeEnvironment
+        );
+    }
+
     Render::RenderableDesc spotShadowCubeRenderableDesc =
         shadowCubeRenderableDesc;
     spotShadowCubeRenderableDesc.material = *spotShadowCubeMaterial;
@@ -1985,6 +2421,39 @@ int main()
         return setupFailure(
             "Submitting spotlight shadow environment failed: " + error
         );
+    }
+
+    // Each additional directional cascade owns a persistent scene with
+    // non-owning references to its matching renderables.
+    std::array<std::optional<Render::Scene>, directionalCascadeExtraCount>
+        directionalCascadeScenes{};
+
+    for (std::size_t cascade = 0U;
+         cascade < directionalCascadeExtraCount;
+         ++cascade)
+    {
+        directionalCascadeScenes[cascade].emplace(renderDevice);
+
+        if (!directionalCascadeScenes[cascade]->Submit(
+            *directionalCascadeCubeRenderables[cascade],
+            error
+        ))
+        {
+            return setupFailure(
+                "Submitting directional cascade cube failed: " + error
+            );
+        }
+
+        if (!directionalCascadeScenes[cascade]->Submit(
+            *directionalCascadeEnvironmentRenderables[cascade],
+            error
+        ))
+        {
+            return setupFailure(
+                "Submitting directional cascade environment failed: " +
+                error
+            );
+        }
     }
 
     // Scenes retain non-owning references, so keep each face's renderables
@@ -2119,8 +2588,11 @@ int main()
         return setupFailure("Perspective camera creation failed: " + error);
     }
 
-    // Aim an orthographic camera from the directional light toward the
-    // center of the level. Camera-local forward is negative Z.
+    // Three camera-relative directional cascades. The split distances
+    // are view-space units and match the fragment shader.
+    const std::array<float, directionalCascadeCount>
+        directionalCascadeSplits{{12.0F, 36.0F, 90.0F}};
+
     const Math::Vector3 shadowLightDirection =
         Math::Normalize(lightingSettings.lightDirection);
 
@@ -2129,40 +2601,78 @@ int main()
         return setupFailure("Directional shadow light direction is invalid.");
     }
 
-    const Math::Vector3 shadowForward = shadowLightDirection * -1.0F;
-
-    const float shadowPitch = std::asin(
-        std::clamp(shadowForward.y, -1.0F, 1.0F)
-    );
-
-    const float shadowYaw = std::atan2(
-        -shadowForward.x,
-        -shadowForward.z
-    );
-
     Math::CameraDesc shadowCameraDesc{};
-    shadowCameraDesc.transform.position =
-        shadowLightDirection * 32.0F;
-    shadowCameraDesc.transform.rotation =
-        Math::Quaternion::FromEulerRadians({
-            shadowPitch,
-            shadowYaw,
-            0.0F
-        });
-    shadowCameraDesc.projectionType =
-        Math::CameraProjectionType::Orthographic;
-    shadowCameraDesc.orthographicWidth = 42.0F;
-    shadowCameraDesc.orthographicHeight = 42.0F;
-    shadowCameraDesc.nearPlane = 0.1F;
-    shadowCameraDesc.farPlane = 80.0F;
+
+    if (!BuildDirectionalCascadeCameraDesc(
+        *camera,
+        shadowLightDirection,
+        camera->GetDesc().nearPlane,
+        directionalCascadeSplits[0] * 1.08F,
+        shadowMapExtent,
+        shadowCameraDesc,
+        error
+    ))
+    {
+        return setupFailure(
+            "Near directional cascade setup failed: " + error
+        );
+    }
 
     auto shadowCamera = Math::Camera::Create(shadowCameraDesc, error);
 
     if (!shadowCamera.has_value())
     {
         return setupFailure(
-            "Directional shadow camera creation failed: " + error
+            "Near directional cascade camera creation failed: " + error
         );
+    }
+
+    std::array<std::optional<Math::Camera>, directionalCascadeExtraCount>
+        directionalCascadeCameras{};
+
+    for (std::size_t cascade = 0U;
+         cascade < directionalCascadeExtraCount;
+         ++cascade)
+    {
+        const float cascadeNear =
+            directionalCascadeSplits[cascade] * 0.92F;
+
+        const float cascadeFar =
+            directionalCascadeSplits[cascade + 1U] *
+            (cascade + 1U < directionalCascadeCount - 1U
+                ? 1.08F
+                : 1.0F);
+
+        Math::CameraDesc cascadeCameraDesc{};
+
+        if (!BuildDirectionalCascadeCameraDesc(
+            *camera,
+            shadowLightDirection,
+            cascadeNear,
+            cascadeFar,
+            shadowMapExtent,
+            cascadeCameraDesc,
+            error
+        ))
+        {
+            return setupFailure(
+                "Directional cascade camera setup failed: " + error
+            );
+        }
+
+        auto cascadeCamera = Math::Camera::Create(
+            cascadeCameraDesc,
+            error
+        );
+
+        if (!cascadeCamera.has_value())
+        {
+            return setupFailure(
+                "Directional cascade camera creation failed: " + error
+            );
+        }
+
+        directionalCascadeCameras[cascade].emplace(*cascadeCamera);
     }
 
     // Six 90-degree cameras look outward from the first point light.
@@ -2282,8 +2792,24 @@ int main()
     // Upload all directional, point-light, and spotlight shadow matrices:
     // one directional matrix and six point-light face matrices.
     PointShadowUniformData pointShadowUniform{};
-    pointShadowUniform.directionalLightViewProjection =
+    pointShadowUniform.directionalLightViewProjection[0] =
         shadowCamera->GetViewProjectionMatrix().Data();
+
+    for (std::size_t cascade = 0U;
+         cascade < directionalCascadeExtraCount;
+         ++cascade)
+    {
+        pointShadowUniform.directionalLightViewProjection[cascade + 1U] =
+            directionalCascadeCameras[cascade]
+                ->GetViewProjectionMatrix().Data();
+    }
+
+    pointShadowUniform.directionalCascadeSplits = {
+        directionalCascadeSplits[0],
+        directionalCascadeSplits[1],
+        directionalCascadeSplits[2],
+        0.0F
+    };
 
     pointShadowUniform.pointLightPositionRange = {
         pointLightPosition.x,
@@ -2378,6 +2904,38 @@ int main()
     shadowFrameDesc.clearDepthEnabled = true;
     shadowFrameDesc.depthClearValue = 1.0F;
 
+    std::array<
+        Render::FrameRenderDesc,
+        directionalCascadeExtraCount
+    > directionalCascadeFrameDescs{};
+
+    for (std::size_t cascade = 0U;
+         cascade < directionalCascadeExtraCount;
+         ++cascade)
+    {
+        auto& cascadeFrameDesc = directionalCascadeFrameDescs[cascade];
+
+        cascadeFrameDesc.renderTarget =
+            directionalCascadeRenderTargets[cascade];
+        cascadeFrameDesc.viewport = {
+            0.0F,
+            0.0F,
+            static_cast<float>(shadowMapExtent),
+            static_cast<float>(shadowMapExtent),
+            0.0F,
+            1.0F
+        };
+        cascadeFrameDesc.scissor = {
+            0,
+            0,
+            shadowMapExtent,
+            shadowMapExtent
+        };
+        cascadeFrameDesc.clearColorEnabled = false;
+        cascadeFrameDesc.clearDepthEnabled = true;
+        cascadeFrameDesc.depthClearValue = 1.0F;
+    }
+
     Render::FrameRenderDesc spotShadowFrameDesc{};
     spotShadowFrameDesc.renderTarget = spotShadowRenderTarget.handle;
     spotShadowFrameDesc.viewport = {
@@ -2426,7 +2984,9 @@ int main()
     }
 
     Core::LogInfo("3D fly-around test level initialized.");
-    Core::LogInfo("Directional shadow map enabled at 1024 x 1024.");
+    Core::LogInfo(
+        "Three cascaded directional shadow maps enabled at 1024 x 1024."
+    );
     Core::LogInfo(
         "Level: green grid ground, blue sky, rotating cube and colored landmarks."
     );
@@ -2609,6 +3169,106 @@ int main()
             break;
         }
 
+        // Refit the directional cascades to the current player camera.
+        // Overlap their fitted ranges by the same 8% used by the shader blend.
+        Math::CameraDesc nearCascadeDesc{};
+
+        if (!BuildDirectionalCascadeCameraDesc(
+            *camera,
+            shadowLightDirection,
+            camera->GetDesc().nearPlane,
+            directionalCascadeSplits[0] * 1.08F,
+            shadowMapExtent,
+            nearCascadeDesc,
+            error
+        ) ||
+            !shadowCamera->SetTransform(nearCascadeDesc.transform, error) ||
+            !shadowCamera->SetOrthographic(
+                nearCascadeDesc.orthographicWidth,
+                nearCascadeDesc.orthographicHeight,
+                nearCascadeDesc.nearPlane,
+                nearCascadeDesc.farPlane,
+                error
+            ))
+        {
+            Core::LogError(
+                "Updating near directional cascade failed: " + error
+            );
+            exitCode = EXIT_FAILURE;
+            break;
+        }
+
+        pointShadowUniform.directionalLightViewProjection[0] =
+            shadowCamera->GetViewProjectionMatrix().Data();
+
+        for (std::size_t cascade = 0U;
+             cascade < directionalCascadeExtraCount;
+             ++cascade)
+        {
+            const float cascadeNear =
+                directionalCascadeSplits[cascade] * 0.92F;
+
+            const float cascadeFar =
+                directionalCascadeSplits[cascade + 1U] *
+                (cascade + 1U < directionalCascadeCount - 1U
+                    ? 1.08F
+                    : 1.0F);
+
+            Math::CameraDesc cascadeCameraDesc{};
+
+            if (!BuildDirectionalCascadeCameraDesc(
+                *camera,
+                shadowLightDirection,
+                cascadeNear,
+                cascadeFar,
+                shadowMapExtent,
+                cascadeCameraDesc,
+                error
+            ) ||
+                !directionalCascadeCameras[cascade]->SetTransform(
+                    cascadeCameraDesc.transform,
+                    error
+                ) ||
+                !directionalCascadeCameras[cascade]->SetOrthographic(
+                    cascadeCameraDesc.orthographicWidth,
+                    cascadeCameraDesc.orthographicHeight,
+                    cascadeCameraDesc.nearPlane,
+                    cascadeCameraDesc.farPlane,
+                    error
+                ))
+            {
+                Core::LogError(
+                    "Updating directional cascade " +
+                    std::to_string(cascade + 1U) + " failed: " + error
+                );
+                exitCode = EXIT_FAILURE;
+                break;
+            }
+
+            pointShadowUniform.directionalLightViewProjection[cascade + 1U] =
+                directionalCascadeCameras[cascade]
+                    ->GetViewProjectionMatrix().Data();
+        }
+
+        if (exitCode != EXIT_SUCCESS)
+        {
+            break;
+        }
+
+        if (!renderDevice.WriteBuffer(
+            pointShadowDataBuffer.handle,
+            0U,
+            std::as_bytes(std::span{&pointShadowUniform, 1U}),
+            error
+        ))
+        {
+            Core::LogError(
+                "Updating directional cascade matrices failed: " + error
+            );
+            exitCode = EXIT_FAILURE;
+            break;
+        }
+
         // Rotate the central cube independently of the static environment.
         Math::Transform3D rotatingCubeTransform =
             cube->GetDesc().transform;
@@ -2651,9 +3311,32 @@ int main()
             break;
         }
 
+        for (std::size_t cascade = 0U;
+             cascade < directionalCascadeExtraCount;
+             ++cascade)
+        {
+            if (!directionalCascadeCubeRenderables[cascade]->SetTransform(
+                rotatingCubeTransform,
+                error
+            ))
+            {
+                Core::LogError(
+                    "Updating directional cascade cube transform failed: " +
+                    error
+                );
+                exitCode = EXIT_FAILURE;
+                break;
+            }
+        }
+
+        if (exitCode != EXIT_SUCCESS)
+        {
+            break;
+        }
+
         std::array<
             Render::FrameRenderPass,
-            pointShadowFaceCount + 3U
+            pointShadowFaceCount + directionalCascadeCount + 2U
         > renderPasses{};
 
         for (std::size_t face = 0U; face < pointShadowFaceCount; ++face)
@@ -2667,6 +3350,7 @@ int main()
             };
         }
 
+        // Cascade zero reuses the original directional shadow resources.
         renderPasses[pointShadowFaceCount] = {
             &shadowScene,
             &*shadowCamera,
@@ -2675,7 +3359,20 @@ int main()
             0U
         };
 
-        renderPasses[pointShadowFaceCount + 1U] = {
+        for (std::size_t cascade = 0U;
+             cascade < directionalCascadeExtraCount;
+             ++cascade)
+        {
+            renderPasses[pointShadowFaceCount + cascade + 1U] = {
+                &*directionalCascadeScenes[cascade],
+                &*directionalCascadeCameras[cascade],
+                directionalCascadeFrameDescs[cascade],
+                directionalCascadeCameraBuffers[cascade],
+                0U
+            };
+        }
+
+        renderPasses[pointShadowFaceCount + directionalCascadeCount] = {
             &spotShadowScene,
             &*spotShadowCamera,
             spotShadowFrameDesc,
@@ -2683,7 +3380,7 @@ int main()
             0U
         };
 
-        renderPasses[pointShadowFaceCount + 2U] = {
+        renderPasses[pointShadowFaceCount + directionalCascadeCount + 1U] = {
             &scene,
             &*camera,
             frameDesc,
