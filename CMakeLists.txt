@@ -144,6 +144,7 @@ target_link_libraries(katz_engine PRIVATE
     Katz::Core
     Katz::Platform
     Katz::Jobs
+    Katz::Render
 )
 
 katz_enable_warnings(katz_engine)
