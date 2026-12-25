@@ -1,5 +1,7 @@
 #pragma once
 
+#include <Katz/Render/RenderTypes.hpp>
+#include <Katz/Render/VulkanBuffer.hpp>
 #include <Katz/Render/VulkanContext.hpp>
 
 #include <cstdint>
@@ -42,38 +44,96 @@ namespace Katz::Render
             std::string& error
         );
 
+        [[nodiscard]] bool BindVertexBuffer(
+            VkCommandBuffer commandBuffer,
+            const VulkanBuffer& buffer,
+            VkDeviceSize offset,
+            std::string& error
+        );
+
+        [[nodiscard]] bool BindIndexBuffer(
+            VkCommandBuffer commandBuffer,
+            const VulkanBuffer& buffer,
+            VkDeviceSize offset,
+            IndexType indexType,
+            std::string& error
+        );
+
+        [[nodiscard]] bool Draw(
+            VkCommandBuffer commandBuffer,
+            std::uint32_t vertexCount,
+            std::uint32_t instanceCount,
+            std::uint32_t firstVertex,
+            std::uint32_t firstInstance,
+            std::string& error
+        );
+
+        [[nodiscard]] bool DrawIndexed(
+            VkCommandBuffer commandBuffer,
+            std::uint32_t indexCount,
+            std::uint32_t instanceCount,
+            std::uint32_t firstIndex,
+            std::int32_t vertexOffset,
+            std::uint32_t firstInstance,
+            std::string& error
+        );
+
         [[nodiscard]] bool Begin(
             VkCommandBuffer commandBuffer,
             VkCommandBufferUsageFlags usage,
             std::string& error
-        ) const;
+        );
 
         [[nodiscard]] bool End(
             VkCommandBuffer commandBuffer,
             std::string& error
-        ) const;
+        );
 
         [[nodiscard]] bool ResetCommandBuffer(
             VkCommandBuffer commandBuffer,
             VkCommandBufferResetFlags flags,
             std::string& error
-        ) const;
+        );
 
         // All command buffers must no longer be pending when the pool resets.
         [[nodiscard]] bool Reset(
             VkCommandPoolResetFlags flags,
             std::string& error
-        ) const;
+        );
 
     private:
+        struct CommandBufferState final
+        {
+            VkCommandBuffer commandBuffer{VK_NULL_HANDLE};
+            bool recording{false};
+
+            bool vertexBufferBound{false};
+            VkDeviceSize vertexBufferSize{0U};
+            VkDeviceSize vertexBufferOffset{0U};
+
+            bool indexBufferBound{false};
+            VkDeviceSize indexBufferSize{0U};
+            VkDeviceSize indexBufferOffset{0U};
+            VkIndexType indexType{VK_INDEX_TYPE_UINT16};
+        };
+
         void MoveFrom(VulkanCommandPool&& other) noexcept;
 
         [[nodiscard]] bool Owns(VkCommandBuffer commandBuffer) const noexcept;
+
+        [[nodiscard]] CommandBufferState* FindState(
+            VkCommandBuffer commandBuffer
+        ) noexcept;
+
+        [[nodiscard]] const CommandBufferState* FindState(
+            VkCommandBuffer commandBuffer
+        ) const noexcept;
 
         VulkanContext* m_context{nullptr};
         VkCommandPool m_pool{VK_NULL_HANDLE};
         VkCommandPoolCreateFlags m_flags{0U};
         std::vector<VkCommandBuffer> m_commandBuffers;
+        std::vector<CommandBufferState> m_commandBufferStates;
     };
 
     // Owns one Vulkan fence. The context must outlive this object.

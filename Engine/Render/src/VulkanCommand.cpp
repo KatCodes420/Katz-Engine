@@ -19,6 +19,28 @@ namespace Katz::Render
                 " failed with VkResult " +
                 std::to_string(static_cast<int>(result)) + ".";
         }
+
+        [[nodiscard]] bool GetIndexTypeInfo(
+            IndexType type,
+            VkIndexType& vkType,
+            VkDeviceSize& byteSize
+        ) noexcept
+        {
+            switch (type)
+            {
+            case IndexType::UInt16:
+                vkType = VK_INDEX_TYPE_UINT16;
+                byteSize = sizeof(std::uint16_t);
+                return true;
+
+            case IndexType::UInt32:
+                vkType = VK_INDEX_TYPE_UINT32;
+                byteSize = sizeof(std::uint32_t);
+                return true;
+            }
+
+            return false;
+        }
     }
 
     // VulkanCommandPool
@@ -57,6 +79,9 @@ namespace Katz::Render
         m_flags = std::exchange(other.m_flags, 0U);
         m_commandBuffers = std::move(other.m_commandBuffers);
         other.m_commandBuffers.clear();
+
+        m_commandBufferStates = std::move(other.m_commandBufferStates);
+        other.m_commandBufferStates.clear();
     }
 
     bool VulkanCommandPool::Initialize(
@@ -124,6 +149,7 @@ namespace Katz::Render
         m_context = nullptr;
         m_flags = 0U;
         m_commandBuffers.clear();
+        m_commandBufferStates.clear();
     }
 
     bool VulkanCommandPool::IsInitialized() const noexcept
@@ -177,6 +203,10 @@ namespace Katz::Render
             m_commandBuffers.reserve(
                 m_commandBuffers.size() + static_cast<std::size_t>(count)
             );
+
+            m_commandBufferStates.reserve(
+                m_commandBufferStates.size() + static_cast<std::size_t>(count)
+            );
         }
         catch (const std::exception& exception)
         {
@@ -209,6 +239,11 @@ namespace Katz::Render
             buffers.end()
         );
 
+        for (VkCommandBuffer buffer : buffers)
+        {
+            m_commandBufferStates.push_back(CommandBufferState{buffer});
+        }
+
         output = std::move(buffers);
         return true;
     }
@@ -225,17 +260,62 @@ namespace Katz::Render
             ) != m_commandBuffers.end();
     }
 
+    VulkanCommandPool::CommandBufferState* VulkanCommandPool::FindState(
+        VkCommandBuffer commandBuffer
+    ) noexcept
+    {
+        const auto iterator = std::find_if(
+            m_commandBufferStates.begin(),
+            m_commandBufferStates.end(),
+            [commandBuffer](const CommandBufferState& state)
+            {
+                return state.commandBuffer == commandBuffer;
+            }
+        );
+
+        return iterator == m_commandBufferStates.end()
+            ? nullptr
+            : &(*iterator);
+    }
+
+    const VulkanCommandPool::CommandBufferState*
+    VulkanCommandPool::FindState(
+        VkCommandBuffer commandBuffer
+    ) const noexcept
+    {
+        const auto iterator = std::find_if(
+            m_commandBufferStates.begin(),
+            m_commandBufferStates.end(),
+            [commandBuffer](const CommandBufferState& state)
+            {
+                return state.commandBuffer == commandBuffer;
+            }
+        );
+
+        return iterator == m_commandBufferStates.end()
+            ? nullptr
+            : &(*iterator);
+    }
+
     bool VulkanCommandPool::Begin(
         VkCommandBuffer commandBuffer,
         VkCommandBufferUsageFlags usage,
         std::string& error
-    ) const
+    )
     {
         error.clear();
 
-        if (!IsInitialized() || !Owns(commandBuffer))
+        CommandBufferState* state = FindState(commandBuffer);
+
+        if (!IsInitialized() || state == nullptr)
         {
             error = "Command buffer is invalid or does not belong to this pool.";
+            return false;
+        }
+
+        if (state->recording)
+        {
+            error = "Command buffer is already recording.";
             return false;
         }
 
@@ -251,19 +331,25 @@ namespace Katz::Render
             return false;
         }
 
+        *state = {};
+        state->commandBuffer = commandBuffer;
+        state->recording = true;
+
         return true;
     }
 
     bool VulkanCommandPool::End(
         VkCommandBuffer commandBuffer,
         std::string& error
-    ) const
+    )
     {
         error.clear();
 
-        if (!IsInitialized() || !Owns(commandBuffer))
+        CommandBufferState* state = FindState(commandBuffer);
+
+        if (!IsInitialized() || state == nullptr || !state->recording)
         {
-            error = "Command buffer is invalid or does not belong to this pool.";
+            error = "Command buffer is not recording or does not belong to this pool.";
             return false;
         }
 
@@ -275,6 +361,7 @@ namespace Katz::Render
             return false;
         }
 
+        state->recording = false;
         return true;
     }
 
@@ -282,11 +369,13 @@ namespace Katz::Render
         VkCommandBuffer commandBuffer,
         VkCommandBufferResetFlags flags,
         std::string& error
-    ) const
+    )
     {
         error.clear();
 
-        if (!IsInitialized() || !Owns(commandBuffer))
+        CommandBufferState* state = FindState(commandBuffer);
+
+        if (!IsInitialized() || state == nullptr)
         {
             error = "Command buffer is invalid or does not belong to this pool.";
             return false;
@@ -306,13 +395,16 @@ namespace Katz::Render
             return false;
         }
 
+        *state = {};
+        state->commandBuffer = commandBuffer;
+
         return true;
     }
 
     bool VulkanCommandPool::Reset(
         VkCommandPoolResetFlags flags,
         std::string& error
-    ) const
+    )
     {
         error.clear();
 
@@ -333,6 +425,265 @@ namespace Katz::Render
             error = CommandVkError("vkResetCommandPool", result);
             return false;
         }
+
+        for (CommandBufferState& state : m_commandBufferStates)
+        {
+            const VkCommandBuffer handle = state.commandBuffer;
+            state = {};
+            state.commandBuffer = handle;
+        }
+
+        return true;
+    }
+
+    bool VulkanCommandPool::BindVertexBuffer(
+        VkCommandBuffer commandBuffer,
+        const VulkanBuffer& buffer,
+        VkDeviceSize offset,
+        std::string& error
+    )
+    {
+        error.clear();
+
+        CommandBufferState* state = FindState(commandBuffer);
+
+        if (!IsInitialized() || state == nullptr || !state->recording)
+        {
+            error = "Vertex buffer binding requires a recording command buffer owned by this pool.";
+            return false;
+        }
+
+        if (!buffer.IsInitialized() || !buffer.IsCompatibleWith(*m_context))
+        {
+            error = "Vertex buffer must be initialized and belong to the same Vulkan context.";
+            return false;
+        }
+
+        if ((buffer.GetUsage() & VK_BUFFER_USAGE_VERTEX_BUFFER_BIT) == 0U)
+        {
+            error = "Bound buffer does not have vertex buffer usage.";
+            return false;
+        }
+
+        if (offset >= buffer.GetSize())
+        {
+            error = "Vertex buffer offset must be inside the buffer.";
+            return false;
+        }
+
+        const VkBuffer handle = buffer.GetHandle();
+
+        vkCmdBindVertexBuffers(
+            commandBuffer,
+            0U,
+            1U,
+            &handle,
+            &offset
+        );
+
+        state->vertexBufferBound = true;
+        state->vertexBufferSize = buffer.GetSize();
+        state->vertexBufferOffset = offset;
+
+        return true;
+    }
+
+    bool VulkanCommandPool::BindIndexBuffer(
+        VkCommandBuffer commandBuffer,
+        const VulkanBuffer& buffer,
+        VkDeviceSize offset,
+        IndexType indexType,
+        std::string& error
+    )
+    {
+        error.clear();
+
+        CommandBufferState* state = FindState(commandBuffer);
+
+        if (!IsInitialized() || state == nullptr || !state->recording)
+        {
+            error = "Index buffer binding requires a recording command buffer owned by this pool.";
+            return false;
+        }
+
+        if (!buffer.IsInitialized() || !buffer.IsCompatibleWith(*m_context))
+        {
+            error = "Index buffer must be initialized and belong to the same Vulkan context.";
+            return false;
+        }
+
+        if ((buffer.GetUsage() & VK_BUFFER_USAGE_INDEX_BUFFER_BIT) == 0U)
+        {
+            error = "Bound buffer does not have index buffer usage.";
+            return false;
+        }
+
+        VkIndexType vkIndexType = VK_INDEX_TYPE_UINT16;
+        VkDeviceSize indexSize = 0U;
+
+        if (!GetIndexTypeInfo(indexType, vkIndexType, indexSize))
+        {
+            error = "Unsupported index type.";
+            return false;
+        }
+
+        if (offset >= buffer.GetSize())
+        {
+            error = "Index buffer offset must be inside the buffer.";
+            return false;
+        }
+
+        if ((offset % indexSize) != 0U)
+        {
+            error = "Index buffer offset is not aligned to the index type.";
+            return false;
+        }
+
+        vkCmdBindIndexBuffer(
+            commandBuffer,
+            buffer.GetHandle(),
+            offset,
+            vkIndexType
+        );
+
+        state->indexBufferBound = true;
+        state->indexBufferSize = buffer.GetSize();
+        state->indexBufferOffset = offset;
+        state->indexType = vkIndexType;
+
+        return true;
+    }
+
+    bool VulkanCommandPool::Draw(
+        VkCommandBuffer commandBuffer,
+        std::uint32_t vertexCount,
+        std::uint32_t instanceCount,
+        std::uint32_t firstVertex,
+        std::uint32_t firstInstance,
+        std::string& error
+    )
+    {
+        error.clear();
+
+        const CommandBufferState* state = FindState(commandBuffer);
+
+        if (!IsInitialized() || state == nullptr || !state->recording)
+        {
+            error = "Draw requires a recording command buffer owned by this pool.";
+            return false;
+        }
+
+        if (vertexCount == 0U || instanceCount == 0U)
+        {
+            error = "Draw vertex and instance counts must be greater than zero.";
+            return false;
+        }
+
+        if (!state->vertexBufferBound)
+        {
+            error = "Draw requires a bound vertex buffer.";
+            return false;
+        }
+
+        constexpr std::uint32_t maxValue =
+            std::numeric_limits<std::uint32_t>::max();
+
+        if (firstVertex > maxValue - vertexCount ||
+            firstInstance > maxValue - instanceCount)
+        {
+            error = "Draw range exceeds the supported integer range.";
+            return false;
+        }
+
+        vkCmdDraw(
+            commandBuffer,
+            vertexCount,
+            instanceCount,
+            firstVertex,
+            firstInstance
+        );
+
+        return true;
+    }
+
+    bool VulkanCommandPool::DrawIndexed(
+        VkCommandBuffer commandBuffer,
+        std::uint32_t indexCount,
+        std::uint32_t instanceCount,
+        std::uint32_t firstIndex,
+        std::int32_t vertexOffset,
+        std::uint32_t firstInstance,
+        std::string& error
+    )
+    {
+        error.clear();
+
+        const CommandBufferState* state = FindState(commandBuffer);
+
+        if (!IsInitialized() || state == nullptr || !state->recording)
+        {
+            error = "Indexed draw requires a recording command buffer owned by this pool.";
+            return false;
+        }
+
+        if (indexCount == 0U || instanceCount == 0U)
+        {
+            error = "Indexed draw index and instance counts must be greater than zero.";
+            return false;
+        }
+
+        if (!state->vertexBufferBound || !state->indexBufferBound)
+        {
+            error = "Indexed draw requires bound vertex and index buffers.";
+            return false;
+        }
+
+        const VkDeviceSize indexSize =
+            state->indexType == VK_INDEX_TYPE_UINT16
+                ? sizeof(std::uint16_t)
+                : sizeof(std::uint32_t);
+
+        const VkDeviceSize availableBytes =
+            state->indexBufferSize - state->indexBufferOffset;
+
+        if (static_cast<VkDeviceSize>(firstIndex) >
+            availableBytes / indexSize)
+        {
+            error = "Indexed draw start exceeds index buffer capacity.";
+            return false;
+        }
+
+        const VkDeviceSize firstIndexBytes =
+            static_cast<VkDeviceSize>(firstIndex) * indexSize;
+
+        const VkDeviceSize remainingBytes =
+            availableBytes - firstIndexBytes;
+
+        if (static_cast<VkDeviceSize>(indexCount) >
+            remainingBytes / indexSize)
+        {
+            error = "Indexed draw exceeds index buffer capacity.";
+            return false;
+        }
+
+        constexpr std::uint32_t maxValue =
+            std::numeric_limits<std::uint32_t>::max();
+
+        if (firstIndex > maxValue - indexCount ||
+            firstInstance > maxValue - instanceCount)
+        {
+            error = "Indexed draw range exceeds the supported integer range.";
+            return false;
+        }
+
+        vkCmdDrawIndexed(
+            commandBuffer,
+            indexCount,
+            instanceCount,
+            firstIndex,
+            vertexOffset,
+            firstInstance
+        );
 
         return true;
     }

@@ -416,6 +416,10 @@ if(KATZ_BUILD_TESTS)
             "${KATZ_VULKAN_TEST_SHADER_DIR}/offscreen_triangle.frag.spv"
         )
 
+        set(KATZ_VULKAN_INDEXED_VERTEX_SPIRV
+            "${KATZ_VULKAN_TEST_SHADER_DIR}/indexed_triangle.vert.spv"
+        )
+
         add_custom_command(
             OUTPUT "${KATZ_VULKAN_VERTEX_SPIRV}"
             COMMAND ${CMAKE_COMMAND} -E make_directory
@@ -444,10 +448,25 @@ if(KATZ_BUILD_TESTS)
             VERBATIM
         )
 
+        add_custom_command(
+            OUTPUT "${KATZ_VULKAN_INDEXED_VERTEX_SPIRV}"
+            COMMAND ${CMAKE_COMMAND} -E make_directory
+                "${KATZ_VULKAN_TEST_SHADER_DIR}"
+            COMMAND "${KATZ_GLSLANG_VALIDATOR}"
+                --target-env vulkan1.2
+                -V
+                "${CMAKE_CURRENT_SOURCE_DIR}/Tests/Shaders/indexed_triangle.vert"
+                -o "${KATZ_VULKAN_INDEXED_VERTEX_SPIRV}"
+            DEPENDS
+                "${CMAKE_CURRENT_SOURCE_DIR}/Tests/Shaders/indexed_triangle.vert"
+            VERBATIM
+        )
+
         add_custom_target(katz_vulkan_test_shaders
             DEPENDS
                 "${KATZ_VULKAN_VERTEX_SPIRV}"
                 "${KATZ_VULKAN_FRAGMENT_SPIRV}"
+                "${KATZ_VULKAN_INDEXED_VERTEX_SPIRV}"
         )
 
         add_executable(katz_vulkan_renderpass_tests
@@ -535,6 +554,33 @@ if(KATZ_BUILD_TESTS)
         add_test(
             NAME Katz.Render.VulkanGraphicsPipeline
             COMMAND katz_vulkan_graphics_pipeline_tests
+        )
+
+
+        add_executable(katz_vulkan_mesh_draw_tests
+            Tests/VulkanMeshDrawTests.cpp
+        )
+
+        add_dependencies(
+            katz_vulkan_mesh_draw_tests
+            katz_vulkan_test_shaders
+        )
+
+        target_link_libraries(katz_vulkan_mesh_draw_tests
+            PRIVATE
+                Katz::Vulkan
+        )
+
+        target_compile_definitions(katz_vulkan_mesh_draw_tests
+            PRIVATE
+                KATZ_TEST_SHADER_DIR="${KATZ_VULKAN_TEST_SHADER_DIR}"
+        )
+
+        katz_enable_warnings(katz_vulkan_mesh_draw_tests)
+
+        add_test(
+            NAME Katz.Render.VulkanMeshDraw
+            COMMAND katz_vulkan_mesh_draw_tests
         )
     endif()
 
