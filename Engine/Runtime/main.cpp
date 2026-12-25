@@ -1,39 +1,101 @@
+#include <Katz/Core/Clock.hpp>
 #include <Katz/Core/Engine.hpp>
 #include <Katz/Core/Log.hpp>
 #include <Katz/Core/Version.hpp>
+
+#include <Katz/Platform/Directories.hpp>
+#include <Katz/Platform/SystemInfo.hpp>
 
 #include <cstdlib>
 #include <string>
 
 int main()
 {
-    const Katz::Core::Version version =
-        Katz::Core::kEngineVersion;
+    using namespace Katz;
 
-    Katz::Core::LogInfo("Starting Katz Engine.");
+    const Core::Version version = Core::kEngineVersion;
 
-    Katz::Core::LogInfo(
+    Core::LogInfo("Starting Katz Engine.");
+
+    Core::LogInfo(
         "Version: "
         + std::to_string(version.major) + "."
         + std::to_string(version.minor) + "."
         + std::to_string(version.patch)
     );
 
-    Katz::Core::EngineConfig config;
-
+    Core::EngineConfig config;
     config.applicationName = "Katz Engine";
-    config.minimumLogLevel = Katz::Core::LogLevel::Debug;
+    config.minimumLogLevel = Core::LogLevel::Debug;
 
-    Katz::Core::Engine engine;
+    Core::Engine engine;
 
     if (!engine.Initialize(config))
     {
-        Katz::Core::LogCritical("Engine initialization failed.");
+        Core::LogCritical("Engine initialization failed.");
         return EXIT_FAILURE;
     }
 
-    Katz::Core::LogDebug("Debug logging is enabled.");
-    Katz::Core::LogInfo("Katz Engine is running.");
+    const Platform::SystemInfo system =
+        Platform::GetSystemInfo();
+
+    Core::LogInfo(
+        "Operating system: "
+        + std::string(
+            Platform::GetOperatingSystemName(system.operatingSystem)
+        )
+    );
+
+    Core::LogInfo(
+        "Architecture: "
+        + std::string(
+            Platform::GetArchitectureName(system.architecture)
+        )
+    );
+
+    Core::LogInfo(
+        "Logical processors: "
+        + std::to_string(system.logicalCpuCount)
+    );
+
+    Core::LogInfo(
+        "Pointer size: "
+        + std::to_string(system.pointerSizeBytes * 8U)
+        + " bits"
+    );
+
+    Core::LogInfo(
+        "Endianness: "
+        + std::string(
+            Platform::GetEndiannessName(system.endianness)
+        )
+    );
+
+    const auto directories =
+        Platform::GetPlatformDirectories(config.applicationName);
+
+    Core::LogInfo(
+        "Configuration directory: " + directories.config.string()
+    );
+
+    Core::LogInfo(
+        "Data directory: " + directories.data.string()
+    );
+
+    Core::LogInfo(
+        "Cache directory: " + directories.cache.string()
+    );
+
+    Core::Clock startupClock;
+
+    Core::LogDebug("Katz Engine platform foundation initialized.");
+    Core::LogInfo("Katz Engine is running.");
+
+    Core::LogDebug(
+        "Startup elapsed time: "
+        + std::to_string(startupClock.ElapsedMilliseconds())
+        + " ms"
+    );
 
     engine.Shutdown();
 

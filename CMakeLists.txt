@@ -13,6 +13,8 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 option(KATZ_BUILD_TESTS "Build Katz Engine tests" ON)
 
+find_package(Threads REQUIRED)
+
 function(katz_enable_warnings target)
     if(MSVC)
         target_compile_options(${target} PRIVATE /W4 /permissive-)
@@ -31,6 +33,9 @@ endfunction()
 add_library(katz_core
     Engine/Core/src/Engine.cpp
     Engine/Core/src/Log.cpp
+    Engine/Core/src/Clock.cpp
+    Engine/Platform/src/SystemInfo.cpp
+    Engine/Platform/src/Directories.cpp
 )
 
 add_library(Katz::Core ALIAS katz_core)
@@ -38,9 +43,15 @@ add_library(Katz::Core ALIAS katz_core)
 target_include_directories(katz_core
     PUBLIC
         "${CMAKE_CURRENT_SOURCE_DIR}/Engine/Core/include"
+        "${CMAKE_CURRENT_SOURCE_DIR}/Engine/Platform/include"
 )
 
 target_compile_features(katz_core PUBLIC cxx_std_20)
+
+target_link_libraries(katz_core
+    PUBLIC Threads::Threads
+)
+
 katz_enable_warnings(katz_core)
 
 add_executable(katz_engine

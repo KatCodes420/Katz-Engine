@@ -1,10 +1,15 @@
+#include <Katz/Core/Clock.hpp>
 #include <Katz/Core/Engine.hpp>
 #include <Katz/Core/EngineConfig.hpp>
 #include <Katz/Core/Log.hpp>
 #include <Katz/Core/Version.hpp>
 
+#include <Katz/Platform/Directories.hpp>
+#include <Katz/Platform/SystemInfo.hpp>
+
 #include <cstdlib>
 #include <iostream>
+#include <string>
 
 namespace
 {
@@ -22,11 +27,12 @@ namespace
 
 int main()
 {
+    using Katz::Core::Clock;
     using Katz::Core::Engine;
     using Katz::Core::EngineConfig;
     using Katz::Core::LogLevel;
 
-    // Version
+    // Engine version
     const auto version = Katz::Core::kEngineVersion;
 
     if (!Check(
@@ -34,6 +40,102 @@ int main()
         version.minor == 1U &&
         version.patch == 0U,
         "Unexpected engine version."
+    ))
+        return EXIT_FAILURE;
+
+    // Platform detection
+    const auto system = Katz::Platform::GetSystemInfo();
+
+    if (!Check(
+        system.operatingSystem != Katz::Platform::OperatingSystem::Unknown,
+        "Operating system detection failed."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        system.logicalCpuCount >= 1U,
+        "Logical CPU count must be at least one."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        system.pointerSizeBytes > 0U,
+        "Pointer size must be greater than zero."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        system.endianness != Katz::Platform::Endianness::Unknown,
+        "Endianness detection failed."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        std::string(
+            Katz::Platform::GetOperatingSystemName(system.operatingSystem)
+        ) != "Unknown",
+        "Operating system name should be available."
+    ))
+        return EXIT_FAILURE;
+
+    // Platform directory resolution
+    const auto directories =
+        Katz::Platform::GetPlatformDirectories("Katz Engine");
+
+    if (!Check(
+        !directories.home.empty(),
+        "Home directory should be resolved."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !directories.config.empty() &&
+        !directories.data.empty() &&
+        !directories.cache.empty(),
+        "Application directories should be resolved."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        directories.config.filename().string() == "Katz Engine",
+        "Configuration directory should use the application name."
+    ))
+        return EXIT_FAILURE;
+
+    const auto unsafeDirectories =
+        Katz::Platform::GetPlatformDirectories("../escape");
+
+    const std::string safeName =
+        unsafeDirectories.config.filename().string();
+
+    if (!Check(
+        safeName != ".." &&
+        safeName.find('/') == std::string::npos &&
+        safeName.find('\\') == std::string::npos,
+        "Application directory name must not allow path traversal."
+    ))
+        return EXIT_FAILURE;
+
+    // High-resolution clock
+    Clock clock;
+
+    if (!Check(
+        clock.ElapsedSeconds() >= 0.0,
+        "Elapsed seconds should not be negative."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        clock.ElapsedMilliseconds() >= 0.0,
+        "Elapsed milliseconds should not be negative."
+    ))
+        return EXIT_FAILURE;
+
+    clock.Reset();
+
+    if (!Check(
+        clock.ElapsedSeconds() >= 0.0,
+        "Clock should remain valid after reset."
     ))
         return EXIT_FAILURE;
 
@@ -62,7 +164,7 @@ int main()
 
     Katz::Core::SetLogLevel(LogLevel::Info);
 
-    // Invalid configuration
+    // Invalid engine configuration
     Engine invalidEngine;
     EngineConfig invalidConfig;
     invalidConfig.applicationName.clear();
@@ -79,7 +181,7 @@ int main()
     ))
         return EXIT_FAILURE;
 
-    // Normal initialization
+    // Normal engine lifecycle
     Engine engine;
     EngineConfig config;
 
@@ -131,8 +233,8 @@ int main()
         return EXIT_FAILURE;
 
     std::cout
-        << "[PASS] Katz Engine configuration, logging, "
-        << "and lifecycle tests passed.\n";
+        << "[PASS] Katz Engine platform, directories, clock, "
+        << "configuration, logging, and lifecycle tests passed.\n";
 
     return EXIT_SUCCESS;
 }
