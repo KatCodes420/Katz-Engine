@@ -182,6 +182,34 @@ namespace Katz::Render
         DXIL
     };
 
+
+    enum class DescriptorResourceType : std::uint8_t
+    {
+        UniformBuffer,
+        SampledTexture,
+        Sampler
+    };
+
+    enum class ShaderStageFlags : std::uint8_t
+    {
+        None = 0U,
+        Vertex = 1U << 0U,
+        Fragment = 1U << 1U,
+        Compute = 1U << 2U,
+        All = 0x07U
+    };
+
+    [[nodiscard]] inline constexpr ShaderStageFlags operator|(
+        ShaderStageFlags lhs,
+        ShaderStageFlags rhs
+    ) noexcept
+    {
+        return static_cast<ShaderStageFlags>(
+            static_cast<std::uint8_t>(lhs) |
+            static_cast<std::uint8_t>(rhs)
+        );
+    }
+
     struct BufferHandle final
     {
         static constexpr std::uint32_t InvalidIndex =
@@ -296,6 +324,45 @@ namespace Katz::Render
         ) = default;
     };
 
+
+    struct DescriptorSetLayoutHandle final
+    {
+        static constexpr std::uint32_t InvalidIndex =
+            std::numeric_limits<std::uint32_t>::max();
+
+        std::uint32_t index{InvalidIndex};
+        std::uint32_t generation{0};
+
+        [[nodiscard]] bool IsValid() const noexcept
+        {
+            return index != InvalidIndex && generation != 0U;
+        }
+
+        friend bool operator==(
+            const DescriptorSetLayoutHandle&,
+            const DescriptorSetLayoutHandle&
+        ) = default;
+    };
+
+    struct DescriptorSetHandle final
+    {
+        static constexpr std::uint32_t InvalidIndex =
+            std::numeric_limits<std::uint32_t>::max();
+
+        std::uint32_t index{InvalidIndex};
+        std::uint32_t generation{0};
+
+        [[nodiscard]] bool IsValid() const noexcept
+        {
+            return index != InvalidIndex && generation != 0U;
+        }
+
+        friend bool operator==(
+            const DescriptorSetHandle&,
+            const DescriptorSetHandle&
+        ) = default;
+    };
+
     struct BufferDesc final
     {
         std::uint64_t sizeBytes{0};
@@ -349,6 +416,24 @@ namespace Katz::Render
         std::string entryPoint{"main"};
     };
 
+
+    struct DescriptorBindingDesc final
+    {
+        std::uint32_t binding{0U};
+        DescriptorResourceType resourceType{
+            DescriptorResourceType::UniformBuffer
+        };
+        ShaderStageFlags shaderStages{
+            ShaderStageFlags::Vertex | ShaderStageFlags::Fragment
+        };
+        std::uint32_t descriptorCount{1U};
+    };
+
+    struct DescriptorSetLayoutDesc final
+    {
+        std::vector<DescriptorBindingDesc> bindings;
+    };
+
     struct GraphicsPipelineDesc final
     {
         ShaderHandle vertexShader{};
@@ -358,6 +443,7 @@ namespace Katz::Render
         RasterizationState rasterization{};
         DepthState depthState{};
         ColorBlendState colorBlend{};
+        std::vector<DescriptorSetLayoutHandle> descriptorSetLayouts;
     };
 
     struct RenderTargetDesc final
@@ -433,6 +519,18 @@ namespace Katz::Render
 
         // Zero means no additional device-level render target limit.
         std::uint32_t maximumRenderTargetCount{1024U};
+
+        // Zero means no additional descriptor set layout limit.
+        std::uint32_t maximumDescriptorSetLayoutCount{256U};
+
+        // Zero means no additional descriptor set limit.
+        std::uint32_t maximumDescriptorSetCount{1024U};
+
+        // Zero means no additional bindings-per-layout limit.
+        std::uint32_t maximumDescriptorBindingsPerSet{32U};
+
+        // Zero means no additional descriptor elements-per-set limit.
+        std::uint32_t maximumDescriptorElementsPerSet{1024U};
     };
 
     struct BufferCreateResult final
@@ -496,6 +594,29 @@ namespace Katz::Render
     struct RenderTargetCreateResult final
     {
         RenderTargetHandle handle{};
+        std::string error;
+
+        [[nodiscard]] bool Succeeded() const noexcept
+        {
+            return handle.IsValid();
+        }
+    };
+
+
+    struct DescriptorSetLayoutCreateResult final
+    {
+        DescriptorSetLayoutHandle handle{};
+        std::string error;
+
+        [[nodiscard]] bool Succeeded() const noexcept
+        {
+            return handle.IsValid();
+        }
+    };
+
+    struct DescriptorSetCreateResult final
+    {
+        DescriptorSetHandle handle{};
         std::string error;
 
         [[nodiscard]] bool Succeeded() const noexcept

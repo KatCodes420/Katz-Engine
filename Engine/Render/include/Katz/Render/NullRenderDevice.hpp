@@ -78,6 +78,76 @@ namespace Katz::Render
             std::string& error
         ) override;
 
+        [[nodiscard]] DescriptorSetLayoutCreateResult
+        CreateDescriptorSetLayout(
+            const DescriptorSetLayoutDesc& desc
+        ) override;
+
+        bool DestroyDescriptorSetLayout(
+            DescriptorSetLayoutHandle handle,
+            std::string& error
+        ) override;
+
+        [[nodiscard]] bool IsDescriptorSetLayoutValid(
+            DescriptorSetLayoutHandle handle
+        ) const noexcept override;
+
+        [[nodiscard]] std::optional<DescriptorSetLayoutDesc>
+        GetDescriptorSetLayoutDesc(
+            DescriptorSetLayoutHandle handle
+        ) const override;
+
+        [[nodiscard]] DescriptorSetCreateResult
+        CreateDescriptorSet(
+            DescriptorSetLayoutHandle layout
+        ) override;
+
+        bool DestroyDescriptorSet(
+            DescriptorSetHandle handle,
+            std::string& error
+        ) override;
+
+        [[nodiscard]] bool IsDescriptorSetValid(
+            DescriptorSetHandle handle
+        ) const noexcept override;
+
+        [[nodiscard]] std::optional<DescriptorSetLayoutHandle>
+        GetDescriptorSetLayout(
+            DescriptorSetHandle handle
+        ) const noexcept override;
+
+        bool WriteDescriptorBuffer(
+            DescriptorSetHandle set,
+            std::uint32_t binding,
+            std::uint32_t arrayElement,
+            BufferHandle buffer,
+            std::uint64_t offset,
+            std::uint64_t range,
+            std::string& error
+        ) override;
+
+        bool WriteDescriptorTexture(
+            DescriptorSetHandle set,
+            std::uint32_t binding,
+            std::uint32_t arrayElement,
+            TextureHandle texture,
+            std::string& error
+        ) override;
+
+        bool WriteDescriptorSampler(
+            DescriptorSetHandle set,
+            std::uint32_t binding,
+            std::uint32_t arrayElement,
+            SamplerHandle sampler,
+            std::string& error
+        ) override;
+
+        bool BindDescriptorSet(
+            std::uint32_t setIndex,
+            DescriptorSetHandle set,
+            std::string& error
+        ) override;
+
         [[nodiscard]] GraphicsPipelineCreateResult
         CreateGraphicsPipeline(
             const GraphicsPipelineDesc& desc
@@ -225,6 +295,7 @@ namespace Katz::Render
             SetScissor,
             ClearColor,
             ClearDepth,
+            BindDescriptorSet,
             BindVertexBuffer,
             BindIndexBuffer,
             Draw,
@@ -237,6 +308,8 @@ namespace Katz::Render
 
             GraphicsPipelineHandle pipeline{};
             RenderTargetHandle renderTarget{};
+            DescriptorSetHandle descriptorSet{};
+            std::uint32_t descriptorSetIndex{0U};
             BufferHandle buffer{};
 
             BufferHandle vertexBuffer{};
@@ -305,6 +378,39 @@ namespace Katz::Render
             std::vector<std::byte> data;
         };
 
+        struct DescriptorSetLayoutSlot final
+        {
+            std::uint32_t generation{1};
+            bool active{false};
+            DescriptorSetLayoutDesc desc{};
+        };
+
+        struct DescriptorElementValue final
+        {
+            std::uint32_t binding{0U};
+            std::uint32_t arrayElement{0U};
+            DescriptorResourceType resourceType{
+                DescriptorResourceType::UniformBuffer
+            };
+
+            bool initialized{false};
+
+            BufferHandle buffer{};
+            TextureHandle texture{};
+            SamplerHandle sampler{};
+
+            std::uint64_t offset{0U};
+            std::uint64_t range{0U};
+        };
+
+        struct DescriptorSetSlot final
+        {
+            std::uint32_t generation{1};
+            bool active{false};
+            DescriptorSetLayoutHandle layout{};
+            std::vector<DescriptorElementValue> elements;
+        };
+
         struct SamplerSlot final
         {
             std::uint32_t generation{1};
@@ -327,6 +433,27 @@ namespace Katz::Render
 
         [[nodiscard]] bool IsRenderTargetHandleValid(
             RenderTargetHandle handle
+        ) const noexcept;
+
+
+        void ReleaseDescriptorSetLayoutSlot(std::uint32_t index);
+
+        [[nodiscard]] bool IsDescriptorSetLayoutHandleValid(
+            DescriptorSetLayoutHandle handle
+        ) const noexcept;
+
+        void ReleaseDescriptorSetSlot(std::uint32_t index);
+
+        [[nodiscard]] bool IsDescriptorSetHandleValid(
+            DescriptorSetHandle handle
+        ) const noexcept;
+
+        [[nodiscard]] bool IsDescriptorSetComplete(
+            DescriptorSetHandle handle
+        ) const noexcept;
+
+        [[nodiscard]] bool AreDescriptorSetsBoundForPipeline(
+            GraphicsPipelineHandle pipeline
         ) const noexcept;
 
         void ReleaseGraphicsPipelineSlot(std::uint32_t index);
@@ -362,6 +489,13 @@ namespace Katz::Render
         std::vector<RenderTargetSlot> m_renderTargets;
         std::vector<std::uint32_t> m_freeRenderTargetSlots;
 
+
+        std::vector<DescriptorSetLayoutSlot> m_descriptorSetLayouts;
+        std::vector<std::uint32_t> m_freeDescriptorSetLayoutSlots;
+
+        std::vector<DescriptorSetSlot> m_descriptorSets;
+        std::vector<std::uint32_t> m_freeDescriptorSetSlots;
+
         std::vector<GraphicsPipelineSlot> m_graphicsPipelines;
         std::vector<std::uint32_t> m_freeGraphicsPipelineSlots;
 
@@ -387,6 +521,7 @@ namespace Katz::Render
         // Current frame recording state.
         GraphicsPipelineHandle m_boundGraphicsPipeline{};
         RenderTargetHandle m_boundRenderTarget{};
+        std::vector<DescriptorSetHandle> m_boundDescriptorSets;
 
         RenderViewport m_viewport{};
         ScissorRect m_scissor{};

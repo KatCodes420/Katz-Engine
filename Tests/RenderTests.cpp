@@ -48,6 +48,10 @@ int main()
     using Katz::Render::BlendFactor;
     using Katz::Render::BlendOperation;
     using Katz::Render::ColorWriteMask;
+    using Katz::Render::DescriptorResourceType;
+    using Katz::Render::ShaderStageFlags;
+    using Katz::Render::DescriptorBindingDesc;
+    using Katz::Render::DescriptorSetLayoutDesc;
     using Katz::Render::VertexAttributeDesc;
     using Katz::Render::VertexAttributeFormat;
     using Katz::Render::VertexInputLayout;
@@ -156,6 +160,10 @@ int main()
     deviceDesc.maximumShaderCount = 3U;
     deviceDesc.maximumGraphicsPipelineCount = 2U;
     deviceDesc.maximumRenderTargetCount = 2U;
+    deviceDesc.maximumDescriptorSetLayoutCount = 2U;
+    deviceDesc.maximumDescriptorSetCount = 3U;
+    deviceDesc.maximumDescriptorBindingsPerSet = 4U;
+    deviceDesc.maximumDescriptorElementsPerSet = 8U;
 
     if (!Check(
         device.Initialize(deviceDesc, error),
@@ -725,6 +733,361 @@ int main()
         return EXIT_FAILURE;
 
 
+    // Dedicated resources for descriptor set tests.
+    BufferDesc uniformBufferDesc;
+    uniformBufferDesc.sizeBytes = 64U;
+    uniformBufferDesc.usage = BufferUsage::Uniform;
+
+    const auto descriptorUniformBuffer =
+        device.CreateBuffer(uniformBufferDesc);
+
+    if (!Check(
+        descriptorUniformBuffer.Succeeded(),
+        "Descriptor uniform buffer creation should succeed."
+    ))
+        return EXIT_FAILURE;
+
+    const auto descriptorSampledTexture =
+        device.CreateTexture(textureDesc);
+
+    if (!Check(
+        descriptorSampledTexture.Succeeded(),
+        "Descriptor sampled texture creation should succeed."
+    ))
+        return EXIT_FAILURE;
+
+
+    // Descriptor set layout validation and creation.
+    DescriptorSetLayoutDesc invalidDescriptorLayout;
+    invalidDescriptorLayout.bindings.push_back({
+        0U,
+        static_cast<DescriptorResourceType>(255U),
+        ShaderStageFlags::Fragment,
+        1U
+    });
+
+    if (!Check(
+        !device.CreateDescriptorSetLayout(invalidDescriptorLayout).Succeeded(),
+        "Invalid descriptor resource types must be rejected."
+    ))
+        return EXIT_FAILURE;
+
+    invalidDescriptorLayout.bindings.clear();
+    invalidDescriptorLayout.bindings.push_back({
+        0U,
+        DescriptorResourceType::UniformBuffer,
+        ShaderStageFlags::None,
+        1U
+    });
+
+    if (!Check(
+        !device.CreateDescriptorSetLayout(invalidDescriptorLayout).Succeeded(),
+        "Descriptor bindings with no shader stages must be rejected."
+    ))
+        return EXIT_FAILURE;
+
+    invalidDescriptorLayout.bindings.clear();
+    invalidDescriptorLayout.bindings.push_back({
+        0U,
+        DescriptorResourceType::UniformBuffer,
+        ShaderStageFlags::Vertex,
+        0U
+    });
+
+    if (!Check(
+        !device.CreateDescriptorSetLayout(invalidDescriptorLayout).Succeeded(),
+        "Descriptor bindings with zero elements must be rejected."
+    ))
+        return EXIT_FAILURE;
+
+    invalidDescriptorLayout.bindings.clear();
+    invalidDescriptorLayout.bindings = {
+        {0U, DescriptorResourceType::UniformBuffer,
+         ShaderStageFlags::Vertex, 1U},
+        {0U, DescriptorResourceType::Sampler,
+         ShaderStageFlags::Fragment, 1U}
+    };
+
+    if (!Check(
+        !device.CreateDescriptorSetLayout(invalidDescriptorLayout).Succeeded(),
+        "Duplicate descriptor binding numbers must be rejected."
+    ))
+        return EXIT_FAILURE;
+
+    invalidDescriptorLayout.bindings.clear();
+    for (std::uint32_t binding = 0U; binding < 5U; ++binding)
+    {
+        invalidDescriptorLayout.bindings.push_back({
+            binding,
+            DescriptorResourceType::UniformBuffer,
+            ShaderStageFlags::Vertex,
+            1U
+        });
+    }
+
+    if (!Check(
+        !device.CreateDescriptorSetLayout(invalidDescriptorLayout).Succeeded(),
+        "Layouts exceeding the maximum binding count must be rejected."
+    ))
+        return EXIT_FAILURE;
+
+    invalidDescriptorLayout.bindings = {
+        {0U, DescriptorResourceType::Sampler,
+         ShaderStageFlags::Fragment, 9U}
+    };
+
+    if (!Check(
+        !device.CreateDescriptorSetLayout(invalidDescriptorLayout).Succeeded(),
+        "Layouts exceeding the maximum descriptor element count must be rejected."
+    ))
+        return EXIT_FAILURE;
+
+    DescriptorSetLayoutDesc descriptorLayoutDesc;
+    descriptorLayoutDesc.bindings = {
+        {
+            0U,
+            DescriptorResourceType::UniformBuffer,
+            ShaderStageFlags::Vertex | ShaderStageFlags::Fragment,
+            1U
+        },
+        {
+            1U,
+            DescriptorResourceType::SampledTexture,
+            ShaderStageFlags::Fragment,
+            1U
+        },
+        {
+            2U,
+            DescriptorResourceType::Sampler,
+            ShaderStageFlags::Fragment,
+            2U
+        }
+    };
+
+    const auto descriptorSetLayout =
+        device.CreateDescriptorSetLayout(descriptorLayoutDesc);
+
+    if (!Check(
+        descriptorSetLayout.Succeeded(),
+        "A valid descriptor set layout should be created."
+    ))
+        return EXIT_FAILURE;
+
+    const auto storedDescriptorLayout =
+        device.GetDescriptorSetLayoutDesc(descriptorSetLayout.handle);
+
+    if (!Check(
+        storedDescriptorLayout.has_value() &&
+        storedDescriptorLayout->bindings.size() == 3U,
+        "Descriptor layout descriptions should be retrievable."
+    ))
+        return EXIT_FAILURE;
+
+    DescriptorSetLayoutDesc alternateDescriptorLayoutDesc;
+    alternateDescriptorLayoutDesc.bindings = {
+        {
+            0U,
+            DescriptorResourceType::SampledTexture,
+            ShaderStageFlags::Fragment,
+            1U
+        }
+    };
+
+    const auto alternateDescriptorSetLayout =
+        device.CreateDescriptorSetLayout(alternateDescriptorLayoutDesc);
+
+    if (!Check(
+        alternateDescriptorSetLayout.Succeeded(),
+        "A second valid descriptor set layout should be created."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !device.CreateDescriptorSetLayout(alternateDescriptorLayoutDesc).Succeeded(),
+        "Descriptor set layout capacity must be enforced."
+    ))
+        return EXIT_FAILURE;
+
+    // Descriptor set creation and typed resource writes.
+    const auto descriptorSet =
+        device.CreateDescriptorSet(descriptorSetLayout.handle);
+
+    const auto incompleteDescriptorSet =
+        device.CreateDescriptorSet(descriptorSetLayout.handle);
+
+    const auto alternateDescriptorSet =
+        device.CreateDescriptorSet(alternateDescriptorSetLayout.handle);
+
+    if (!Check(
+        descriptorSet.Succeeded() &&
+        incompleteDescriptorSet.Succeeded() &&
+        alternateDescriptorSet.Succeeded(),
+        "Descriptor sets should be created from valid layouts."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !device.CreateDescriptorSet(descriptorSetLayout.handle).Succeeded(),
+        "Descriptor set capacity must be enforced."
+    ))
+        return EXIT_FAILURE;
+
+    const auto descriptorSetLayoutForSet =
+        device.GetDescriptorSetLayout(descriptorSet.handle);
+
+    if (!Check(
+        descriptorSetLayoutForSet.has_value() &&
+        *descriptorSetLayoutForSet == descriptorSetLayout.handle,
+        "Descriptor sets should report their associated layout."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        device.WriteDescriptorBuffer(
+            descriptorSet.handle,
+            0U,
+            0U,
+            descriptorUniformBuffer.handle,
+            0U,
+            64U,
+            error
+        ),
+        "A valid uniform buffer descriptor write should succeed."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        device.WriteDescriptorTexture(
+            descriptorSet.handle,
+            1U,
+            0U,
+            descriptorSampledTexture.handle,
+            error
+        ),
+        "A valid sampled texture descriptor write should succeed."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        device.WriteDescriptorSampler(
+            descriptorSet.handle,
+            2U,
+            0U,
+            reusedSampler.handle,
+            error
+        ) &&
+        device.WriteDescriptorSampler(
+            descriptorSet.handle,
+            2U,
+            1U,
+            secondSampler.handle,
+            error
+        ),
+        "Both sampler array elements should accept valid sampler writes."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        device.WriteDescriptorTexture(
+            alternateDescriptorSet.handle,
+            0U,
+            0U,
+            descriptorSampledTexture.handle,
+            error
+        ),
+        "The alternate descriptor set should accept its sampled texture."
+    ))
+        return EXIT_FAILURE;
+
+    // Descriptor write validation.
+    if (!Check(
+        !device.WriteDescriptorBuffer(
+            descriptorSet.handle, 0U, 0U, reused.handle, 0U, 64U, error
+        ),
+        "Uniform descriptors must reject buffers without uniform usage."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !device.WriteDescriptorBuffer(
+            descriptorSet.handle, 0U, 0U,
+            descriptorUniformBuffer.handle, 0U, 0U, error
+        ),
+        "Uniform descriptors must reject zero-sized ranges."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !device.WriteDescriptorBuffer(
+            descriptorSet.handle, 0U, 0U,
+            descriptorUniformBuffer.handle, 32U, 64U, error
+        ),
+        "Uniform descriptors must reject out-of-range buffer ranges."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !device.WriteDescriptorBuffer(
+            descriptorSet.handle, 0U, 0U,
+            Katz::Render::BufferHandle{}, 0U, 16U, error
+        ),
+        "Uniform descriptors must reject invalid buffer handles."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !device.WriteDescriptorTexture(
+            descriptorSet.handle, 0U, 0U,
+            descriptorSampledTexture.handle, error
+        ),
+        "Texture writes must reject bindings of another resource type."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !device.WriteDescriptorSampler(
+            descriptorSet.handle, 1U, 0U,
+            reusedSampler.handle, error
+        ),
+        "Sampler writes must reject bindings of another resource type."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !device.WriteDescriptorSampler(
+            descriptorSet.handle, 2U, 2U,
+            reusedSampler.handle, error
+        ),
+        "Descriptor writes must reject out-of-range array elements."
+    ))
+        return EXIT_FAILURE;
+
+    // Descriptor sets must keep referenced resources alive.
+    if (!Check(
+        !device.DestroyBuffer(descriptorUniformBuffer.handle, error),
+        "A buffer referenced by a descriptor set must not be destroyed."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !device.DestroyTexture(descriptorSampledTexture.handle, error),
+        "A texture referenced by a descriptor set must not be destroyed."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !device.DestroySampler(reusedSampler.handle, error),
+        "A sampler referenced by a descriptor set must not be destroyed."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !device.DestroyDescriptorSetLayout(descriptorSetLayout.handle, error) &&
+        !device.DestroyDescriptorSetLayout(alternateDescriptorSetLayout.handle, error),
+        "Layouts referenced by live descriptor sets must not be destroyed."
+    ))
+        return EXIT_FAILURE;
+
     // Shader validation and resource lifetime.
     ShaderDesc invalidStageShader = shaderDesc;
     invalidStageShader.stage = static_cast<ShaderStage>(255U);
@@ -1075,6 +1438,8 @@ int main()
     ))
         return EXIT_FAILURE;
 
+    pipelineDesc.descriptorSetLayouts = {descriptorSetLayout.handle};
+
     GraphicsPipelineDesc invalidZeroStridePipeline = pipelineDesc;
     invalidZeroStridePipeline.vertexInput.strideBytes = 0U;
 
@@ -1144,6 +1509,19 @@ int main()
     ))
         return EXIT_FAILURE;
 
+    GraphicsPipelineDesc invalidDescriptorLayoutPipeline = pipelineDesc;
+    invalidDescriptorLayoutPipeline.descriptorSetLayouts = {
+        Katz::Render::DescriptorSetLayoutHandle{}
+    };
+
+    if (!Check(
+        !device.CreateGraphicsPipeline(
+            invalidDescriptorLayoutPipeline
+        ).Succeeded(),
+        "Pipelines with invalid descriptor set layouts must be rejected."
+    ))
+        return EXIT_FAILURE;
+
     const auto createdPipeline =
         device.CreateGraphicsPipeline(pipelineDesc);
 
@@ -1168,6 +1546,9 @@ int main()
             vertexPipelineShader.handle &&
         storedPipelineDescription->fragmentShader ==
             secondShader.handle &&
+        storedPipelineDescription->descriptorSetLayouts.size() == 1U &&
+        storedPipelineDescription->descriptorSetLayouts[0] ==
+            descriptorSetLayout.handle &&
         storedPipelineDescription->topology ==
             PrimitiveTopology::TriangleList &&
         storedPipelineDescription->vertexInput.strideBytes == 20U &&
@@ -1215,6 +1596,7 @@ int main()
     secondPipelineDesc.topology = PrimitiveTopology::LineList;
     secondPipelineDesc.depthState = {};
     secondPipelineDesc.colorBlend = {};
+    secondPipelineDesc.descriptorSetLayouts.clear();
 
     const auto secondPipeline =
         device.CreateGraphicsPipeline(secondPipelineDesc);
@@ -1360,6 +1742,12 @@ int main()
         return EXIT_FAILURE;
 
     if (!Check(
+        !device.BindDescriptorSet(0U, descriptorSet.handle, error),
+        "Descriptor set binding outside a frame must fail."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
         !device.BindVertexBuffer(reused.handle, 0U, error),
         "Vertex buffer binding outside a frame must fail."
     ))
@@ -1435,6 +1823,46 @@ int main()
     if (!Check(
         device.BindGraphicsPipeline(reusedPipeline.handle, error),
         "Valid graphics pipeline binding should succeed."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !device.BindDescriptorSet(
+            0U,
+            Katz::Render::DescriptorSetHandle{},
+            error
+        ),
+        "Invalid descriptor set handles must be rejected."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !device.BindDescriptorSet(
+            0U,
+            alternateDescriptorSet.handle,
+            error
+        ),
+        "Descriptor sets with incompatible layouts must be rejected."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !device.BindDescriptorSet(
+            1U,
+            descriptorSet.handle,
+            error
+        ),
+        "Descriptor set indices outside the pipeline layout must be rejected."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !device.BindDescriptorSet(
+            0U,
+            incompleteDescriptorSet.handle,
+            error
+        ),
+        "Incomplete descriptor sets must not be bound."
     ))
         return EXIT_FAILURE;
 
@@ -1619,6 +2047,44 @@ int main()
         return EXIT_FAILURE;
 
     if (!Check(
+        !device.Draw(3U, 1U, 0U, 0U, error),
+        "Draws with required descriptor sets unbound must fail."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !device.DestroyDescriptorSet(incompleteDescriptorSet.handle, error),
+        "Descriptor sets must not be destroyed during an active frame."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !device.WriteDescriptorBuffer(
+            descriptorSet.handle,
+            0U,
+            0U,
+            descriptorUniformBuffer.handle,
+            0U,
+            64U,
+            error
+        ),
+        "Descriptor writes during an active frame must fail."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        device.BindDescriptorSet(0U, descriptorSet.handle, error),
+        "A complete compatible descriptor set should bind successfully."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !device.DestroyDescriptorSet(descriptorSet.handle, error),
+        "A bound descriptor set must not be destroyed during an active frame."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
         device.Draw(3U, 1U, 0U, 0U, error),
         "Valid non-indexed draw should succeed."
     ))
@@ -1680,7 +2146,7 @@ int main()
     const auto firstFrameStats = device.GetLastFrameStats();
 
     if (!Check(
-        firstFrameStats.commandCount == 10U &&
+        firstFrameStats.commandCount == 11U &&
         firstFrameStats.drawCallCount == 2U &&
         firstFrameStats.indexedDrawCallCount == 1U &&
         firstFrameStats.clearCallCount == 2U,
@@ -1864,6 +2330,21 @@ int main()
         !device.IsGraphicsPipelineValid(reusedPipeline.handle) &&
         !device.IsGraphicsPipelineValid(secondPipeline.handle),
         "Shutdown must invalidate outstanding graphics pipeline handles."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !device.IsDescriptorSetValid(descriptorSet.handle) &&
+        !device.IsDescriptorSetValid(incompleteDescriptorSet.handle) &&
+        !device.IsDescriptorSetValid(alternateDescriptorSet.handle),
+        "Shutdown must invalidate outstanding descriptor set handles."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !device.IsDescriptorSetLayoutValid(descriptorSetLayout.handle) &&
+        !device.IsDescriptorSetLayoutValid(alternateDescriptorSetLayout.handle),
+        "Shutdown must invalidate outstanding descriptor set layout handles."
     ))
         return EXIT_FAILURE;
 

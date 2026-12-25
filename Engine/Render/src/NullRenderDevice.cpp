@@ -148,6 +148,33 @@ namespace Katz::Render
             return (value & static_cast<std::uint8_t>(~validBits)) == 0U;
         }
 
+        bool IsValidDescriptorResourceType(
+            DescriptorResourceType type
+        ) noexcept
+        {
+            switch (type)
+            {
+                case DescriptorResourceType::UniformBuffer:
+                case DescriptorResourceType::SampledTexture:
+                case DescriptorResourceType::Sampler:
+                    return true;
+            }
+
+            return false;
+        }
+
+        bool IsValidShaderStageFlags(ShaderStageFlags flags) noexcept
+        {
+            const std::uint8_t value =
+                static_cast<std::uint8_t>(flags);
+
+            constexpr std::uint8_t validBits =
+                static_cast<std::uint8_t>(ShaderStageFlags::All);
+
+            return value != 0U &&
+                   (value & static_cast<std::uint8_t>(~validBits)) == 0U;
+        }
+
         bool IsValidShaderStage(ShaderStage stage) noexcept
         {
             switch (stage)
@@ -433,6 +460,18 @@ namespace Katz::Render
         m_frameActive = false;
 
         for (std::size_t index = 0;
+             index < m_descriptorSets.size();
+             ++index)
+        {
+            if (m_descriptorSets[index].active)
+            {
+                ReleaseDescriptorSetSlot(
+                    static_cast<std::uint32_t>(index)
+                );
+            }
+        }
+
+        for (std::size_t index = 0;
              index < m_buffers.size();
              ++index)
         {
@@ -487,6 +526,18 @@ namespace Katz::Render
             if (m_graphicsPipelines[index].active)
             {
                 ReleaseGraphicsPipelineSlot(
+                    static_cast<std::uint32_t>(index)
+                );
+            }
+        }
+
+        for (std::size_t index = 0;
+             index < m_descriptorSetLayouts.size();
+             ++index)
+        {
+            if (m_descriptorSetLayouts[index].active)
+            {
+                ReleaseDescriptorSetLayoutSlot(
                     static_cast<std::uint32_t>(index)
                 );
             }
@@ -593,6 +644,7 @@ namespace Katz::Render
     {
         m_boundGraphicsPipeline = {};
         m_boundRenderTarget = {};
+        m_boundDescriptorSets.clear();
 
         m_viewport = {};
         m_scissor = {};
@@ -672,6 +724,21 @@ namespace Katz::Render
             return false;
         }
 
+        std::vector<DescriptorSetHandle> newBoundSets;
+
+        try
+        {
+            newBoundSets.resize(
+                m_graphicsPipelines[handle.index].desc.descriptorSetLayouts.size()
+            );
+        }
+        catch (const std::exception& exception)
+        {
+            error = std::string("Descriptor binding state allocation failed: ") +
+                exception.what();
+            return false;
+        }
+
         RecordedCommand command;
         command.type = RecordedCommandType::BindGraphicsPipeline;
         command.pipeline = handle;
@@ -682,6 +749,7 @@ namespace Katz::Render
         }
 
         m_boundGraphicsPipeline = handle;
+        m_boundDescriptorSets = std::move(newBoundSets);
         return true;
     }
 
@@ -858,6 +926,12 @@ namespace Katz::Render
         const GraphicsPipelineDesc& activePipelineDesc =
             m_graphicsPipelines[m_boundGraphicsPipeline.index].desc;
 
+        if (!AreDescriptorSetsBoundForPipeline(m_boundGraphicsPipeline))
+        {
+            error = "Draw requires all pipeline descriptor sets to be bound and complete.";
+            return false;
+        }
+
         const RenderTargetDesc& activeTargetDesc =
             m_renderTargets[m_boundRenderTarget.index].desc;
 
@@ -980,6 +1054,12 @@ namespace Katz::Render
 
         const GraphicsPipelineDesc& activePipelineDesc =
             m_graphicsPipelines[m_boundGraphicsPipeline.index].desc;
+
+        if (!AreDescriptorSetsBoundForPipeline(m_boundGraphicsPipeline))
+        {
+            error = "Draw requires all pipeline descriptor sets to be bound and complete.";
+            return false;
+        }
 
         const RenderTargetDesc& activeTargetDesc =
             m_renderTargets[m_boundRenderTarget.index].desc;
@@ -1426,6 +1506,26 @@ namespace Katz::Render
         {
             error = "Invalid or stale render buffer handle.";
             return false;
+        }
+
+        for (const DescriptorSetSlot& set : m_descriptorSets)
+        {
+            if (!set.active)
+            {
+                continue;
+            }
+
+            for (const DescriptorElementValue& element : set.elements)
+            {
+                if (element.initialized &&
+                    element.resourceType ==
+                        DescriptorResourceType::UniformBuffer &&
+                    element.buffer == handle)
+                {
+                    error = "Cannot destroy a buffer referenced by a descriptor set.";
+                    return false;
+                }
+            }
         }
 
         ReleaseBufferSlot(handle.index);
@@ -1982,6 +2082,845 @@ namespace Katz::Render
         return true;
     }
 
+    DescriptorSetLayoutCreateResult
+    NullRenderDevice::CreateDescriptorSetLayout(
+        const DescriptorSetLayoutDesc& desc
+    )
+    {
+        if (!m_initialized)
+        {
+            return {{}, "Render device is not initialized."};
+        }
+
+        if (m_desc.maximumDescriptorBindingsPerSet != 0U &&
+            desc.bindings.size() >
+                m_desc.maximumDescriptorBindingsPerSet)
+        {
+            return {{}, "Descriptor layout exceeds the binding limit."};
+        }
+
+        std::uint64_t totalElements = 0U;
+
+        for (std::size_t i = 0; i < desc.bindings.size(); ++i)
+        {
+            const DescriptorBindingDesc& binding = desc.bindings[i];
+
+            if (!IsValidDescriptorResourceType(binding.resourceType))
+            {
+                return {{}, "Descriptor layout contains an invalid resource type."};
+            }
+
+            if (!IsValidShaderStageFlags(binding.shaderStages))
+            {
+                return {{}, "Descriptor layout contains invalid shader visibility."};
+            }
+
+            if (binding.descriptorCount == 0U)
+            {
+                return {{}, "Descriptor binding count must be greater than zero."};
+            }
+
+            totalElements += binding.descriptorCount;
+
+            if (totalElements >
+                std::numeric_limits<std::uint32_t>::max())
+            {
+                return {{}, "Descriptor layout element count exceeds the supported range."};
+            }
+
+            for (std::size_t j = 0; j < i; ++j)
+            {
+                if (desc.bindings[j].binding == binding.binding)
+                {
+                    return {{}, "Descriptor layout contains duplicate binding numbers."};
+                }
+            }
+        }
+
+        if (m_desc.maximumDescriptorElementsPerSet != 0U &&
+            totalElements > m_desc.maximumDescriptorElementsPerSet)
+        {
+            return {{}, "Descriptor layout exceeds the descriptor element limit."};
+        }
+
+        try
+        {
+            DescriptorSetLayoutDesc storedDesc = desc;
+
+            std::uint32_t index =
+                DescriptorSetLayoutHandle::InvalidIndex;
+
+            if (!m_freeDescriptorSetLayoutSlots.empty())
+            {
+                index = m_freeDescriptorSetLayoutSlots.back();
+                m_freeDescriptorSetLayoutSlots.pop_back();
+            }
+            else
+            {
+                if (m_desc.maximumDescriptorSetLayoutCount != 0U &&
+                    m_descriptorSetLayouts.size() >=
+                        m_desc.maximumDescriptorSetLayoutCount)
+                {
+                    return {{}, "Configured descriptor layout capacity exhausted."};
+                }
+
+                if (m_descriptorSetLayouts.size() >=
+                    static_cast<std::size_t>(
+                        DescriptorSetLayoutHandle::InvalidIndex
+                    ))
+                {
+                    return {{}, "Descriptor layout handle capacity exhausted."};
+                }
+
+                index = static_cast<std::uint32_t>(
+                    m_descriptorSetLayouts.size()
+                );
+                m_descriptorSetLayouts.emplace_back();
+            }
+
+            DescriptorSetLayoutSlot& slot =
+                m_descriptorSetLayouts[index];
+
+            slot.desc = std::move(storedDesc);
+            slot.active = true;
+
+            return {
+                DescriptorSetLayoutHandle{index, slot.generation},
+                {}
+            };
+        }
+        catch (const std::exception& exception)
+        {
+            return {
+                {},
+                std::string("Descriptor layout creation failed: ") +
+                    exception.what()
+            };
+        }
+    }
+
+    bool NullRenderDevice::IsDescriptorSetLayoutHandleValid(
+        DescriptorSetLayoutHandle handle
+    ) const noexcept
+    {
+        if (!handle.IsValid() ||
+            handle.index >= m_descriptorSetLayouts.size())
+        {
+            return false;
+        }
+
+        const DescriptorSetLayoutSlot& slot =
+            m_descriptorSetLayouts[handle.index];
+
+        return slot.active && slot.generation == handle.generation;
+    }
+
+    void NullRenderDevice::ReleaseDescriptorSetLayoutSlot(
+        std::uint32_t index
+    )
+    {
+        DescriptorSetLayoutSlot& slot =
+            m_descriptorSetLayouts[index];
+
+        if (!slot.active)
+        {
+            return;
+        }
+
+        slot.active = false;
+        slot.desc = {};
+        slot.generation = NextGeneration(slot.generation);
+
+        m_freeDescriptorSetLayoutSlots.push_back(index);
+    }
+
+    bool NullRenderDevice::DestroyDescriptorSetLayout(
+        DescriptorSetLayoutHandle handle,
+        std::string& error
+    )
+    {
+        error.clear();
+
+        if (!m_initialized)
+        {
+            error = "Render device is not initialized.";
+            return false;
+        }
+
+        if (!IsDescriptorSetLayoutHandleValid(handle))
+        {
+            error = "Invalid or stale descriptor set layout handle.";
+            return false;
+        }
+
+        for (const DescriptorSetSlot& set : m_descriptorSets)
+        {
+            if (set.active && set.layout == handle)
+            {
+                error = "Cannot destroy a descriptor layout referenced by a descriptor set.";
+                return false;
+            }
+        }
+
+        for (const GraphicsPipelineSlot& pipeline : m_graphicsPipelines)
+        {
+            if (!pipeline.active)
+            {
+                continue;
+            }
+
+            for (const DescriptorSetLayoutHandle pipelineLayout :
+                 pipeline.desc.descriptorSetLayouts)
+            {
+                if (pipelineLayout == handle)
+                {
+                    error = "Cannot destroy a descriptor layout referenced by a graphics pipeline.";
+                    return false;
+                }
+            }
+        }
+
+        ReleaseDescriptorSetLayoutSlot(handle.index);
+        return true;
+    }
+
+    bool NullRenderDevice::IsDescriptorSetLayoutValid(
+        DescriptorSetLayoutHandle handle
+    ) const noexcept
+    {
+        return m_initialized &&
+               IsDescriptorSetLayoutHandleValid(handle);
+    }
+
+    std::optional<DescriptorSetLayoutDesc>
+    NullRenderDevice::GetDescriptorSetLayoutDesc(
+        DescriptorSetLayoutHandle handle
+    ) const
+    {
+        if (!m_initialized ||
+            !IsDescriptorSetLayoutHandleValid(handle))
+        {
+            return std::nullopt;
+        }
+
+        return m_descriptorSetLayouts[handle.index].desc;
+    }
+
+    DescriptorSetCreateResult NullRenderDevice::CreateDescriptorSet(
+        DescriptorSetLayoutHandle layout
+    )
+    {
+        if (!m_initialized)
+        {
+            return {{}, "Render device is not initialized."};
+        }
+
+        if (!IsDescriptorSetLayoutHandleValid(layout))
+        {
+            return {{}, "Invalid or stale descriptor set layout handle."};
+        }
+
+        try
+        {
+            const DescriptorSetLayoutDesc& layoutDesc =
+                m_descriptorSetLayouts[layout.index].desc;
+
+            std::vector<DescriptorElementValue> elements;
+
+            std::uint64_t totalElements = 0U;
+            for (const DescriptorBindingDesc& binding : layoutDesc.bindings)
+            {
+                totalElements += binding.descriptorCount;
+            }
+
+            if (totalElements >
+                static_cast<std::uint64_t>(
+                    std::numeric_limits<std::size_t>::max()
+                ))
+            {
+                return {{}, "Descriptor set element count exceeds the platform limit."};
+            }
+
+            elements.reserve(static_cast<std::size_t>(totalElements));
+
+            for (const DescriptorBindingDesc& binding : layoutDesc.bindings)
+            {
+                for (std::uint32_t arrayElement = 0U;
+                     arrayElement < binding.descriptorCount;
+                     ++arrayElement)
+                {
+                    DescriptorElementValue element;
+                    element.binding = binding.binding;
+                    element.arrayElement = arrayElement;
+                    element.resourceType = binding.resourceType;
+                    elements.push_back(element);
+                }
+            }
+
+            std::uint32_t index = DescriptorSetHandle::InvalidIndex;
+
+            if (!m_freeDescriptorSetSlots.empty())
+            {
+                index = m_freeDescriptorSetSlots.back();
+                m_freeDescriptorSetSlots.pop_back();
+            }
+            else
+            {
+                if (m_desc.maximumDescriptorSetCount != 0U &&
+                    m_descriptorSets.size() >=
+                        m_desc.maximumDescriptorSetCount)
+                {
+                    return {{}, "Configured descriptor set capacity exhausted."};
+                }
+
+                if (m_descriptorSets.size() >=
+                    static_cast<std::size_t>(
+                        DescriptorSetHandle::InvalidIndex
+                    ))
+                {
+                    return {{}, "Descriptor set handle capacity exhausted."};
+                }
+
+                index = static_cast<std::uint32_t>(
+                    m_descriptorSets.size()
+                );
+                m_descriptorSets.emplace_back();
+            }
+
+            DescriptorSetSlot& slot = m_descriptorSets[index];
+            slot.layout = layout;
+            slot.elements = std::move(elements);
+            slot.active = true;
+
+            return {
+                DescriptorSetHandle{index, slot.generation},
+                {}
+            };
+        }
+        catch (const std::exception& exception)
+        {
+            return {
+                {},
+                std::string("Descriptor set creation failed: ") +
+                    exception.what()
+            };
+        }
+    }
+
+    bool NullRenderDevice::IsDescriptorSetHandleValid(
+        DescriptorSetHandle handle
+    ) const noexcept
+    {
+        if (!handle.IsValid() ||
+            handle.index >= m_descriptorSets.size())
+        {
+            return false;
+        }
+
+        const DescriptorSetSlot& slot =
+            m_descriptorSets[handle.index];
+
+        return slot.active && slot.generation == handle.generation;
+    }
+
+    void NullRenderDevice::ReleaseDescriptorSetSlot(
+        std::uint32_t index
+    )
+    {
+        DescriptorSetSlot& slot = m_descriptorSets[index];
+
+        if (!slot.active)
+        {
+            return;
+        }
+
+        slot.active = false;
+        slot.layout = {};
+        slot.elements.clear();
+        slot.generation = NextGeneration(slot.generation);
+
+        m_freeDescriptorSetSlots.push_back(index);
+    }
+
+    bool NullRenderDevice::DestroyDescriptorSet(
+        DescriptorSetHandle handle,
+        std::string& error
+    )
+    {
+        error.clear();
+
+        if (!m_initialized)
+        {
+            error = "Render device is not initialized.";
+            return false;
+        }
+
+        if (!IsDescriptorSetHandleValid(handle))
+        {
+            error = "Invalid or stale descriptor set handle.";
+            return false;
+        }
+
+        if (m_frameActive)
+        {
+            error = "Cannot destroy descriptor sets during an active render frame.";
+            return false;
+        }
+
+        ReleaseDescriptorSetSlot(handle.index);
+        return true;
+    }
+
+    bool NullRenderDevice::IsDescriptorSetValid(
+        DescriptorSetHandle handle
+    ) const noexcept
+    {
+        return m_initialized && IsDescriptorSetHandleValid(handle);
+    }
+
+    std::optional<DescriptorSetLayoutHandle>
+    NullRenderDevice::GetDescriptorSetLayout(
+        DescriptorSetHandle handle
+    ) const noexcept
+    {
+        if (!m_initialized || !IsDescriptorSetHandleValid(handle))
+        {
+            return std::nullopt;
+        }
+
+        return m_descriptorSets[handle.index].layout;
+    }
+
+    bool NullRenderDevice::IsDescriptorSetComplete(
+        DescriptorSetHandle handle
+    ) const noexcept
+    {
+        if (!IsDescriptorSetHandleValid(handle))
+        {
+            return false;
+        }
+
+        const DescriptorSetSlot& set =
+            m_descriptorSets[handle.index];
+
+        if (!IsDescriptorSetLayoutHandleValid(set.layout))
+        {
+            return false;
+        }
+
+        for (const DescriptorElementValue& element : set.elements)
+        {
+            if (!element.initialized)
+            {
+                return false;
+            }
+
+            switch (element.resourceType)
+            {
+                case DescriptorResourceType::UniformBuffer:
+                {
+                    if (!IsHandleValid(element.buffer))
+                    {
+                        return false;
+                    }
+
+                    const BufferSlot& buffer =
+                        m_buffers[element.buffer.index];
+
+                    if (buffer.desc.usage != BufferUsage::Uniform ||
+                        element.range == 0U ||
+                        element.offset > buffer.desc.sizeBytes ||
+                        element.range >
+                            buffer.desc.sizeBytes - element.offset)
+                    {
+                        return false;
+                    }
+
+                    break;
+                }
+
+                case DescriptorResourceType::SampledTexture:
+                    if (!IsTextureHandleValid(element.texture))
+                    {
+                        return false;
+                    }
+                    break;
+
+                case DescriptorResourceType::Sampler:
+                    if (!IsSamplerHandleValid(element.sampler))
+                    {
+                        return false;
+                    }
+                    break;
+            }
+        }
+
+        return true;
+    }
+
+    bool NullRenderDevice::AreDescriptorSetsBoundForPipeline(
+        GraphicsPipelineHandle pipeline
+    ) const noexcept
+    {
+        if (!IsGraphicsPipelineHandleValid(pipeline))
+        {
+            return false;
+        }
+
+        const auto& expectedLayouts =
+            m_graphicsPipelines[pipeline.index].desc.descriptorSetLayouts;
+
+        if (m_boundDescriptorSets.size() != expectedLayouts.size())
+        {
+            return false;
+        }
+
+        for (std::size_t index = 0; index < expectedLayouts.size(); ++index)
+        {
+            const DescriptorSetHandle setHandle =
+                m_boundDescriptorSets[index];
+
+            if (!IsDescriptorSetHandleValid(setHandle))
+            {
+                return false;
+            }
+
+            const DescriptorSetSlot& set =
+                m_descriptorSets[setHandle.index];
+
+            if (set.layout != expectedLayouts[index] ||
+                !IsDescriptorSetComplete(setHandle))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    bool NullRenderDevice::WriteDescriptorBuffer(
+        DescriptorSetHandle setHandle,
+        std::uint32_t binding,
+        std::uint32_t arrayElement,
+        BufferHandle bufferHandle,
+        std::uint64_t offset,
+        std::uint64_t range,
+        std::string& error
+    )
+    {
+        error.clear();
+
+        if (!m_initialized)
+        {
+            error = "Render device is not initialized.";
+            return false;
+        }
+
+        if (m_frameActive)
+        {
+            error = "Descriptor resources can only be updated outside a frame.";
+            return false;
+        }
+
+        if (!IsDescriptorSetHandleValid(setHandle) ||
+            !IsHandleValid(bufferHandle))
+        {
+            error = "Invalid or stale descriptor set or buffer handle.";
+            return false;
+        }
+
+        DescriptorSetSlot& set = m_descriptorSets[setHandle.index];
+
+        const DescriptorSetLayoutDesc& layout =
+            m_descriptorSetLayouts[set.layout.index].desc;
+
+        const auto bindingDesc = std::find_if(
+            layout.bindings.begin(),
+            layout.bindings.end(),
+            [binding](const DescriptorBindingDesc& candidate)
+            {
+                return candidate.binding == binding;
+            }
+        );
+
+        if (bindingDesc == layout.bindings.end() ||
+            bindingDesc->resourceType !=
+                DescriptorResourceType::UniformBuffer ||
+            arrayElement >= bindingDesc->descriptorCount)
+        {
+            error = "Descriptor binding does not accept this buffer element.";
+            return false;
+        }
+
+        const BufferSlot& buffer = m_buffers[bufferHandle.index];
+
+        if (buffer.desc.usage != BufferUsage::Uniform)
+        {
+            error = "Descriptor buffer must have uniform usage.";
+            return false;
+        }
+
+        if (range == 0U ||
+            offset > buffer.desc.sizeBytes ||
+            range > buffer.desc.sizeBytes - offset)
+        {
+            error = "Descriptor buffer offset or range exceeds buffer capacity.";
+            return false;
+        }
+
+        const auto element = std::find_if(
+            set.elements.begin(),
+            set.elements.end(),
+            [binding, arrayElement](const DescriptorElementValue& candidate)
+            {
+                return candidate.binding == binding &&
+                       candidate.arrayElement == arrayElement;
+            }
+        );
+
+        if (element == set.elements.end())
+        {
+            error = "Descriptor set element was not allocated.";
+            return false;
+        }
+
+        element->buffer = bufferHandle;
+        element->texture = {};
+        element->sampler = {};
+        element->offset = offset;
+        element->range = range;
+        element->initialized = true;
+
+        return true;
+    }
+
+    bool NullRenderDevice::WriteDescriptorTexture(
+        DescriptorSetHandle setHandle,
+        std::uint32_t binding,
+        std::uint32_t arrayElement,
+        TextureHandle textureHandle,
+        std::string& error
+    )
+    {
+        error.clear();
+
+        if (!m_initialized)
+        {
+            error = "Render device is not initialized.";
+            return false;
+        }
+
+        if (m_frameActive)
+        {
+            error = "Descriptor resources can only be updated outside a frame.";
+            return false;
+        }
+
+        if (!IsDescriptorSetHandleValid(setHandle) ||
+            !IsTextureHandleValid(textureHandle))
+        {
+            error = "Invalid or stale descriptor set or texture handle.";
+            return false;
+        }
+
+        DescriptorSetSlot& set = m_descriptorSets[setHandle.index];
+
+        const DescriptorSetLayoutDesc& layout =
+            m_descriptorSetLayouts[set.layout.index].desc;
+
+        const auto bindingDesc = std::find_if(
+            layout.bindings.begin(),
+            layout.bindings.end(),
+            [binding](const DescriptorBindingDesc& candidate)
+            {
+                return candidate.binding == binding;
+            }
+        );
+
+        if (bindingDesc == layout.bindings.end() ||
+            bindingDesc->resourceType !=
+                DescriptorResourceType::SampledTexture ||
+            arrayElement >= bindingDesc->descriptorCount)
+        {
+            error = "Descriptor binding does not accept this texture element.";
+            return false;
+        }
+
+        const auto element = std::find_if(
+            set.elements.begin(),
+            set.elements.end(),
+            [binding, arrayElement](const DescriptorElementValue& candidate)
+            {
+                return candidate.binding == binding &&
+                       candidate.arrayElement == arrayElement;
+            }
+        );
+
+        if (element == set.elements.end())
+        {
+            error = "Descriptor set element was not allocated.";
+            return false;
+        }
+
+        element->buffer = {};
+        element->texture = textureHandle;
+        element->sampler = {};
+        element->offset = 0U;
+        element->range = 0U;
+        element->initialized = true;
+
+        return true;
+    }
+
+    bool NullRenderDevice::WriteDescriptorSampler(
+        DescriptorSetHandle setHandle,
+        std::uint32_t binding,
+        std::uint32_t arrayElement,
+        SamplerHandle samplerHandle,
+        std::string& error
+    )
+    {
+        error.clear();
+
+        if (!m_initialized)
+        {
+            error = "Render device is not initialized.";
+            return false;
+        }
+
+        if (m_frameActive)
+        {
+            error = "Descriptor resources can only be updated outside a frame.";
+            return false;
+        }
+
+        if (!IsDescriptorSetHandleValid(setHandle) ||
+            !IsSamplerHandleValid(samplerHandle))
+        {
+            error = "Invalid or stale descriptor set or sampler handle.";
+            return false;
+        }
+
+        DescriptorSetSlot& set = m_descriptorSets[setHandle.index];
+
+        const DescriptorSetLayoutDesc& layout =
+            m_descriptorSetLayouts[set.layout.index].desc;
+
+        const auto bindingDesc = std::find_if(
+            layout.bindings.begin(),
+            layout.bindings.end(),
+            [binding](const DescriptorBindingDesc& candidate)
+            {
+                return candidate.binding == binding;
+            }
+        );
+
+        if (bindingDesc == layout.bindings.end() ||
+            bindingDesc->resourceType !=
+                DescriptorResourceType::Sampler ||
+            arrayElement >= bindingDesc->descriptorCount)
+        {
+            error = "Descriptor binding does not accept this sampler element.";
+            return false;
+        }
+
+        const auto element = std::find_if(
+            set.elements.begin(),
+            set.elements.end(),
+            [binding, arrayElement](const DescriptorElementValue& candidate)
+            {
+                return candidate.binding == binding &&
+                       candidate.arrayElement == arrayElement;
+            }
+        );
+
+        if (element == set.elements.end())
+        {
+            error = "Descriptor set element was not allocated.";
+            return false;
+        }
+
+        element->buffer = {};
+        element->texture = {};
+        element->sampler = samplerHandle;
+        element->offset = 0U;
+        element->range = 0U;
+        element->initialized = true;
+
+        return true;
+    }
+
+    bool NullRenderDevice::BindDescriptorSet(
+        std::uint32_t setIndex,
+        DescriptorSetHandle setHandle,
+        std::string& error
+    )
+    {
+        error.clear();
+
+        if (!m_initialized)
+        {
+            error = "Render device is not initialized.";
+            return false;
+        }
+
+        if (!m_frameActive)
+        {
+            error = "Descriptor set binding requires an active render frame.";
+            return false;
+        }
+
+        if (!IsGraphicsPipelineHandleValid(m_boundGraphicsPipeline))
+        {
+            error = "Descriptor set binding requires a bound graphics pipeline.";
+            return false;
+        }
+
+        if (!IsDescriptorSetHandleValid(setHandle))
+        {
+            error = "Invalid or stale descriptor set handle.";
+            return false;
+        }
+
+        const GraphicsPipelineDesc& pipeline =
+            m_graphicsPipelines[m_boundGraphicsPipeline.index].desc;
+
+        if (setIndex >= pipeline.descriptorSetLayouts.size() ||
+            setIndex >= m_boundDescriptorSets.size())
+        {
+            error = "Descriptor set index is not present in the pipeline layout.";
+            return false;
+        }
+
+        const DescriptorSetSlot& set =
+            m_descriptorSets[setHandle.index];
+
+        if (set.layout != pipeline.descriptorSetLayouts[setIndex])
+        {
+            error = "Descriptor set layout is incompatible with the pipeline.";
+            return false;
+        }
+
+        if (!IsDescriptorSetComplete(setHandle))
+        {
+            error = "Descriptor set contains uninitialized or invalid resources.";
+            return false;
+        }
+
+        RecordedCommand command;
+        command.type = RecordedCommandType::BindDescriptorSet;
+        command.descriptorSet = setHandle;
+        command.descriptorSetIndex = setIndex;
+
+        if (!RecordCommand(command, error))
+        {
+            return false;
+        }
+
+        m_boundDescriptorSets[setIndex] = setHandle;
+        return true;
+    }
+
     GraphicsPipelineCreateResult
     NullRenderDevice::CreateGraphicsPipeline(
         const GraphicsPipelineDesc& desc
@@ -2039,6 +2978,18 @@ namespace Katz::Render
                 {},
                 "Graphics pipeline contains an invalid vertex input layout."
             };
+        }
+
+        for (const DescriptorSetLayoutHandle layout :
+             desc.descriptorSetLayouts)
+        {
+            if (!IsDescriptorSetLayoutHandleValid(layout))
+            {
+                return {
+                    {},
+                    "Graphics pipeline contains an invalid descriptor set layout."
+                };
+            }
         }
 
         if (!IsShaderHandleValid(desc.vertexShader))
@@ -2494,6 +3445,25 @@ namespace Katz::Render
             return false;
         }
 
+        for (const DescriptorSetSlot& set : m_descriptorSets)
+        {
+            if (!set.active)
+            {
+                continue;
+            }
+
+            for (const DescriptorElementValue& element : set.elements)
+            {
+                if (element.initialized &&
+                    element.resourceType == DescriptorResourceType::Sampler &&
+                    element.sampler == handle)
+                {
+                    error = "Cannot destroy a sampler referenced by a descriptor set.";
+                    return false;
+                }
+            }
+        }
+
         ReleaseSamplerSlot(handle.index);
 
         return true;
@@ -2724,6 +3694,26 @@ namespace Katz::Render
             {
                 error = "Cannot destroy a texture while it is attached to a render target.";
                 return false;
+            }
+        }
+
+        for (const DescriptorSetSlot& set : m_descriptorSets)
+        {
+            if (!set.active)
+            {
+                continue;
+            }
+
+            for (const DescriptorElementValue& element : set.elements)
+            {
+                if (element.initialized &&
+                    element.resourceType ==
+                        DescriptorResourceType::SampledTexture &&
+                    element.texture == handle)
+                {
+                    error = "Cannot destroy a texture referenced by a descriptor set.";
+                    return false;
+                }
             }
         }
 

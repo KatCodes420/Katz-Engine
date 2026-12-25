@@ -75,6 +75,76 @@ namespace Katz::Render
             std::string& error
         ) = 0;
 
+        [[nodiscard]] virtual DescriptorSetLayoutCreateResult
+        CreateDescriptorSetLayout(
+            const DescriptorSetLayoutDesc& desc
+        ) = 0;
+
+        virtual bool DestroyDescriptorSetLayout(
+            DescriptorSetLayoutHandle handle,
+            std::string& error
+        ) = 0;
+
+        [[nodiscard]] virtual bool IsDescriptorSetLayoutValid(
+            DescriptorSetLayoutHandle handle
+        ) const noexcept = 0;
+
+        [[nodiscard]] virtual std::optional<DescriptorSetLayoutDesc>
+        GetDescriptorSetLayoutDesc(
+            DescriptorSetLayoutHandle handle
+        ) const = 0;
+
+        [[nodiscard]] virtual DescriptorSetCreateResult
+        CreateDescriptorSet(
+            DescriptorSetLayoutHandle layout
+        ) = 0;
+
+        virtual bool DestroyDescriptorSet(
+            DescriptorSetHandle handle,
+            std::string& error
+        ) = 0;
+
+        [[nodiscard]] virtual bool IsDescriptorSetValid(
+            DescriptorSetHandle handle
+        ) const noexcept = 0;
+
+        [[nodiscard]] virtual std::optional<DescriptorSetLayoutHandle>
+        GetDescriptorSetLayout(
+            DescriptorSetHandle handle
+        ) const noexcept = 0;
+
+        virtual bool WriteDescriptorBuffer(
+            DescriptorSetHandle set,
+            std::uint32_t binding,
+            std::uint32_t arrayElement,
+            BufferHandle buffer,
+            std::uint64_t offset,
+            std::uint64_t range,
+            std::string& error
+        ) = 0;
+
+        virtual bool WriteDescriptorTexture(
+            DescriptorSetHandle set,
+            std::uint32_t binding,
+            std::uint32_t arrayElement,
+            TextureHandle texture,
+            std::string& error
+        ) = 0;
+
+        virtual bool WriteDescriptorSampler(
+            DescriptorSetHandle set,
+            std::uint32_t binding,
+            std::uint32_t arrayElement,
+            SamplerHandle sampler,
+            std::string& error
+        ) = 0;
+
+        virtual bool BindDescriptorSet(
+            std::uint32_t setIndex,
+            DescriptorSetHandle set,
+            std::string& error
+        ) = 0;
+
         [[nodiscard]] virtual GraphicsPipelineCreateResult
         CreateGraphicsPipeline(
             const GraphicsPipelineDesc& desc
