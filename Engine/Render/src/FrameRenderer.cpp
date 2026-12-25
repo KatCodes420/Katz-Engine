@@ -112,54 +112,35 @@ namespace Katz::Render
             return false;
         }
 
-        if (!desc.renderTarget.IsValid() ||
-            !m_device->IsRenderTargetValid(desc.renderTarget))
-        {
-            error = "Frame render target is invalid or stale.";
-            return false;
-        }
+        std::optional<RenderTargetDesc> targetDesc;
 
-        const auto targetDesc =
-            m_device->GetRenderTargetDesc(desc.renderTarget);
-
-        if (!targetDesc.has_value() ||
-            !targetDesc->colorAttachment.IsValid() ||
-            !m_device->IsTextureValid(targetDesc->colorAttachment))
+        // Validate an explicit target before beginning the frame.
+        if (!desc.useCurrentBackbuffer)
         {
-            error = "Frame render target has no valid color attachment.";
-            return false;
-        }
+            if (!desc.renderTarget.IsValid() ||
+                !m_device->IsRenderTargetValid(desc.renderTarget))
+            {
+                error = "Frame render target is invalid or stale.";
+                return false;
+            }
 
-        if (desc.clearDepthEnabled &&
-            (!targetDesc->depthAttachment.IsValid() ||
-             !m_device->IsTextureValid(targetDesc->depthAttachment)))
-        {
-            error = "Depth clearing requires a valid depth attachment.";
-            return false;
-        }
+            targetDesc =
+                m_device->GetRenderTargetDesc(desc.renderTarget);
 
-        // Camera data is written before BeginFrame. Object data is written
-        // by Renderable::Draw while the queue executes.
-        if (!WriteCameraUniformBuffer(
-            *m_device,
-            m_cameraUniformBuffer,
-            m_cameraUniformBufferOffset,
-            camera,
-            error
-        ))
-        {
-            return false;
+            if (!targetDesc.has_value() ||
+                !targetDesc->colorAttachment.IsValid() ||
+                !m_device->IsTextureValid(targetDesc->colorAttachment))
+            {
+                error = "Frame render target has no valid color attachment.";
+                return false;
+            }
         }
 
         if (!m_device->BeginFrame(error))
         {
-            // A suspended surface is an expected skipped frame. No frame
-            // commands have been recorded; the caller can retry later.
             return false;
         }
 
-        // Preserve the original operation error while discarding all
-        // commands recorded by this unsuccessful frame.
         const auto abortAfterFailure = [this, &error]() -> bool
         {
             const std::string operationError = error;
@@ -168,12 +149,13 @@ namespace Katz::Render
             if (!m_device->AbortFrame(abortError))
             {
                 error = operationError;
+
                 if (!error.empty())
                 {
                     error += " ";
                 }
-                error += "Frame abort failed: ";
-                error += abortError;
+
+                error += "Frame abort failed: " + abortError;
             }
             else
             {
@@ -183,17 +165,117 @@ namespace Katz::Render
             return false;
         };
 
-        if (!m_device->BindRenderTarget(desc.renderTarget, error))
+        RenderTargetHandle renderTarget = desc.renderTarget;
+
+        if (desc.useCurrentBackbuffer)
+        {
+            renderTarget = m_device->GetCurrentBackbufferRenderTarget();
+
+            if (!renderTarget.IsValid() ||
+                !m_device->IsRenderTargetValid(renderTarget))
+            {
+                error = "No valid backbuffer is available for the active frame.";
+                return abortAfterFailure();
+            }
+
+            targetDesc = m_device->GetRenderTargetDesc(renderTarget);
+        }
+
+        if (!targetDesc.has_value() ||
+            !targetDesc->colorAttachment.IsValid() ||
+            !m_device->IsTextureValid(targetDesc->colorAttachment))
+        {
+            error = "Frame render target has no valid color attachment.";
+            return abortAfterFailure();
+        }
+
+        if (desc.clearDepthEnabled &&
+            (!targetDesc->depthAttachment.IsValid() ||
+             !m_device->IsTextureValid(targetDesc->depthAttachment)))
+        {
+            error = "Depth clearing requires a valid depth attachment.";
+            return abortAfterFailure();
+        }
+
+        RenderViewport viewport = desc.viewport;
+        ScissorRect scissor = desc.scissor;
+        Math::Camera frameCamera = camera;
+
+        if (desc.useCurrentBackbuffer)
+        {
+            const auto colorDesc =
+                m_device->GetTextureDesc(targetDesc->colorAttachment);
+
+            if (!colorDesc.has_value() ||
+                colorDesc->width == 0U ||
+                colorDesc->height == 0U)
+            {
+                error = "Current backbuffer has an invalid texture extent.";
+                return abortAfterFailure();
+            }
+
+            viewport = {
+                0.0F,
+                0.0F,
+                static_cast<float>(colorDesc->width),
+                static_cast<float>(colorDesc->height),
+                0.0F,
+                1.0F
+            };
+
+            scissor = {
+                0,
+                0,
+                colorDesc->width,
+                colorDesc->height
+            };
+
+            if (frameCamera.GetDesc().projectionType ==
+                Math::CameraProjectionType::Perspective)
+            {
+                const auto& cameraDesc = frameCamera.GetDesc();
+
+                const float aspectRatio =
+                    static_cast<float>(colorDesc->width) /
+                    static_cast<float>(colorDesc->height);
+
+                if (!frameCamera.SetPerspective(
+                    cameraDesc.verticalFovRadians,
+                    aspectRatio,
+                    cameraDesc.nearPlane,
+                    cameraDesc.farPlane,
+                    error
+                ))
+                {
+                    return abortAfterFailure();
+                }
+            }
+        }
+
+        // Upload after acquisition so the projection uses the actual
+        // backbuffer extent, including after a swapchain resize.
+        if (!WriteCameraUniformBuffer(
+            *m_device,
+            m_cameraUniformBuffer,
+            m_cameraUniformBufferOffset,
+            frameCamera,
+            error
+        ))
         {
             return abortAfterFailure();
         }
 
-        if (!m_device->SetViewport(desc.viewport, error))
+        if (!m_device->BindRenderTarget(renderTarget, error))
         {
             return abortAfterFailure();
         }
 
-        if (!m_device->SetScissor(desc.scissor, error))
+        if (!m_device->SetViewport(viewport, error))
+        {
+            return abortAfterFailure();
+        }
+
+        if (!m_device->SetScissor(scissor, error))
         {
             return abortAfterFailure();
         }
@@ -222,4 +304,5 @@ namespace Katz::Render
 
         return true;
     }
+
 }

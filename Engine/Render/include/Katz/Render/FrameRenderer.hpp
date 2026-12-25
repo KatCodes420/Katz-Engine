@@ -22,6 +22,8 @@ namespace Katz::Render
 
         bool clearColorEnabled{true};
         bool clearDepthEnabled{false};
+
+        bool useCurrentBackbuffer{false};
     };
 
     // Coordinates one frame. All resources are borrowed, not owned.

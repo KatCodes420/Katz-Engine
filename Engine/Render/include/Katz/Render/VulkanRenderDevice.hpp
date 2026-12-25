@@ -61,7 +61,7 @@ namespace Katz::Render
         [[nodiscard]] std::uint64_t FrameIndex() const noexcept override;
 
         [[nodiscard]] RenderTargetHandle
-        GetCurrentBackbufferRenderTarget() const noexcept;
+        GetCurrentBackbufferRenderTarget() const noexcept override;
 
         [[nodiscard]] VkExtent2D GetSwapchainExtent() const noexcept;
 
@@ -373,6 +373,7 @@ namespace Katz::Render
         VulkanSemaphore m_renderFinishedSemaphore;
         Katz::Platform::Window* m_window{nullptr};
         std::vector<TextureHandle> m_swapchainTextures;
+        std::vector<TextureHandle> m_swapchainDepthTextures;
         std::vector<RenderTargetHandle> m_swapchainRenderTargets;
         std::uint32_t m_currentSwapchainImageIndex{
             std::numeric_limits<std::uint32_t>::max()

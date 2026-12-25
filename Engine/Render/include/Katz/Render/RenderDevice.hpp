@@ -57,6 +57,9 @@ namespace Katz::Render
             RenderTargetHandle handle
         ) const noexcept = 0;
 
+        [[nodiscard]] virtual RenderTargetHandle
+        GetCurrentBackbufferRenderTarget() const noexcept = 0;
+
         virtual bool BindRenderTarget(
             RenderTargetHandle handle,
             std::string& error

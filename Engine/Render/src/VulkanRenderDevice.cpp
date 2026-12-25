@@ -459,6 +459,7 @@ namespace Katz::Render
         try
         {
             m_swapchainTextures.reserve(m_swapchain.GetImageCount());
+            m_swapchainDepthTextures.reserve(m_swapchain.GetImageCount());
             m_swapchainRenderTargets.reserve(m_swapchain.GetImageCount());
         }
         catch (const std::exception& exception)
@@ -492,8 +493,26 @@ namespace Katz::Render
 
             m_swapchainTextures.push_back(textureResult.handle);
 
+            TextureDesc depthTextureDesc{};
+            depthTextureDesc.width = extent.width;
+            depthTextureDesc.height = extent.height;
+            depthTextureDesc.format = TextureFormat::Depth32_Float;
+
+            const TextureCreateResult depthResult =
+                m_textures.CreateTexture(depthTextureDesc);
+
+            if (!depthResult.Succeeded())
+            {
+                error = "Failed to create a swapchain depth texture: " +
+                    depthResult.error;
+                return false;
+            }
+
+            m_swapchainDepthTextures.push_back(depthResult.handle);
+
             RenderTargetDesc targetDesc{};
             targetDesc.colorAttachment = textureResult.handle;
+            targetDesc.depthAttachment = depthResult.handle;
 
             const RenderTargetCreateResult targetResult =
                 m_renderTargets.CreateRenderTarget(
@@ -541,8 +560,25 @@ namespace Katz::Render
             m_swapchainRenderTargets.pop_back();
         }
 
-        // Render targets have released their texture references. Destroy the
-        // image views before destroying the swapchain that owns the VkImages.
+        // Render targets have released their texture references.
+        while (!m_swapchainDepthTextures.empty())
+        {
+            const TextureHandle texture =
+                m_swapchainDepthTextures.back();
+            std::string destroyError;
+
+            if (!m_textures.DestroyTexture(texture, destroyError))
+            {
+                error = "Failed to destroy an old swapchain depth texture: " +
+                    destroyError;
+                return false;
+            }
+
+            m_swapchainDepthTextures.pop_back();
+        }
+
+        // Destroy external image views before destroying the swapchain
+        // that owns their VkImages.
         while (!m_swapchainTextures.empty())
         {
             const TextureHandle texture = m_swapchainTextures.back();
@@ -653,6 +689,7 @@ namespace Katz::Render
         m_renderFinishedSemaphore.Shutdown();
         m_swapchain.Shutdown();
         m_swapchainTextures.clear();
+        m_swapchainDepthTextures.clear();
         m_swapchainRenderTargets.clear();
         m_currentSwapchainImageIndex =
             std::numeric_limits<std::uint32_t>::max();

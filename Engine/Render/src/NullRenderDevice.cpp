@@ -1778,6 +1778,12 @@ namespace Katz::Render
         return m_renderTargets[handle.index].desc;
     }
 
+    RenderTargetHandle
+    NullRenderDevice::GetCurrentBackbufferRenderTarget() const noexcept
+    {
+        return {};
+    }
+
     bool NullRenderDevice::BindRenderTarget(
         RenderTargetHandle handle,
         std::string& error

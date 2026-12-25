@@ -233,6 +233,69 @@ endif()
 
 katz_enable_warnings(katz_engine)
 
+# Runtime shaders are built independently of the optional test suite.
+if(KATZ_ENABLE_VULKAN)
+    find_program(KATZ_GLSLANG_VALIDATOR NAMES glslangValidator)
+
+    if(NOT KATZ_GLSLANG_VALIDATOR)
+        message(FATAL_ERROR
+            "glslangValidator is required for the Vulkan runtime."
+        )
+    endif()
+
+    set(KATZ_RUNTIME_SHADER_DIR
+        "${CMAKE_CURRENT_BINARY_DIR}/KatzRuntimeShaders"
+    )
+
+    set(KATZ_RUNTIME_VERTEX_SPIRV
+        "${KATZ_RUNTIME_SHADER_DIR}/scene.vert.spv"
+    )
+
+    set(KATZ_RUNTIME_FRAGMENT_SPIRV
+        "${KATZ_RUNTIME_SHADER_DIR}/scene.frag.spv"
+    )
+
+    add_custom_command(
+        OUTPUT "${KATZ_RUNTIME_VERTEX_SPIRV}"
+        COMMAND ${CMAKE_COMMAND} -E make_directory
+            "${KATZ_RUNTIME_SHADER_DIR}"
+        COMMAND "${KATZ_GLSLANG_VALIDATOR}"
+            --target-env vulkan1.2
+            -V
+            "${CMAKE_CURRENT_SOURCE_DIR}/Engine/Runtime/Shaders/scene.vert"
+            -o "${KATZ_RUNTIME_VERTEX_SPIRV}"
+        DEPENDS
+            "${CMAKE_CURRENT_SOURCE_DIR}/Engine/Runtime/Shaders/scene.vert"
+        VERBATIM
+    )
+
+    add_custom_command(
+        OUTPUT "${KATZ_RUNTIME_FRAGMENT_SPIRV}"
+        COMMAND ${CMAKE_COMMAND} -E make_directory
+            "${KATZ_RUNTIME_SHADER_DIR}"
+        COMMAND "${KATZ_GLSLANG_VALIDATOR}"
+            --target-env vulkan1.2
+            -V
+            "${CMAKE_CURRENT_SOURCE_DIR}/Engine/Runtime/Shaders/scene.frag"
+            -o "${KATZ_RUNTIME_FRAGMENT_SPIRV}"
+        DEPENDS
+            "${CMAKE_CURRENT_SOURCE_DIR}/Engine/Runtime/Shaders/scene.frag"
+        VERBATIM
+    )
+
+    add_custom_target(katz_runtime_shaders
+        DEPENDS
+            "${KATZ_RUNTIME_VERTEX_SPIRV}"
+            "${KATZ_RUNTIME_FRAGMENT_SPIRV}"
+    )
+
+    add_dependencies(katz_engine katz_runtime_shaders)
+
+    target_compile_definitions(katz_engine PRIVATE
+        KATZ_RUNTIME_SHADER_DIR="${KATZ_RUNTIME_SHADER_DIR}"
+    )
+endif()
+
 # Tests
 if(KATZ_BUILD_TESTS)
     include(CTest)
