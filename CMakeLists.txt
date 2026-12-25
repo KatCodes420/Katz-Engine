@@ -13,7 +13,13 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 option(KATZ_BUILD_TESTS "Build Katz Engine tests" ON)
 
+option(KATZ_ENABLE_VULKAN "Build the Vulkan backend foundation" ON)
+
 find_package(Threads REQUIRED)
+
+if(KATZ_ENABLE_VULKAN)
+    find_package(Vulkan REQUIRED)
+endif()
 
 function(katz_enable_warnings target)
     if(MSVC)
@@ -147,6 +153,32 @@ target_compile_features(katz_render PUBLIC cxx_std_20)
 target_link_libraries(katz_render PUBLIC Katz::Math)
 
 katz_enable_warnings(katz_render)
+
+
+# Vulkan backend foundation
+if(KATZ_ENABLE_VULKAN)
+    add_library(katz_vulkan
+        Engine/Render/src/VulkanContext.cpp
+    )
+
+    add_library(Katz::Vulkan ALIAS katz_vulkan)
+
+    target_include_directories(katz_vulkan
+        PUBLIC
+            "${CMAKE_CURRENT_SOURCE_DIR}/Engine/Render/include"
+    )
+
+    target_compile_features(katz_vulkan PUBLIC cxx_std_20)
+
+    target_link_libraries(katz_vulkan
+        PUBLIC
+            Katz::Render
+            Vulkan::Vulkan
+    )
+
+    katz_enable_warnings(katz_vulkan)
+endif()
+
 
 
 target_link_libraries(katz_resources PUBLIC Katz::Jobs)
@@ -285,5 +317,24 @@ if(KATZ_BUILD_TESTS)
         NAME Katz.Render.SceneAndFrameRendering
         COMMAND katz_frame_renderer_tests
     )
+
+
+    if(KATZ_ENABLE_VULKAN)
+        add_executable(katz_vulkan_tests
+            Tests/VulkanContextTests.cpp
+        )
+
+        target_link_libraries(katz_vulkan_tests
+            PRIVATE
+                Katz::Vulkan
+        )
+
+        katz_enable_warnings(katz_vulkan_tests)
+
+        add_test(
+            NAME Katz.Render.VulkanContext
+            COMMAND katz_vulkan_tests
+        )
+    endif()
 
 endif()
