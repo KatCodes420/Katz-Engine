@@ -605,6 +605,11 @@ namespace Katz::Render
         return true;
     }
 
+    bool NullRenderDevice::IsFrameSuspended() const noexcept
+    {
+        return false;
+    }
+
     bool NullRenderDevice::EndFrame(std::string& error)
     {
         error.clear();

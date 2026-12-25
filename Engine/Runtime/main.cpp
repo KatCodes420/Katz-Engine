@@ -117,6 +117,16 @@ int main()
 
     if (!renderDevice.BeginFrame(renderError))
     {
+        if (renderDevice.IsFrameSuspended())
+        {
+            Core::LogInfo(
+                "Initial render frame skipped because the rendering surface is suspended."
+            );
+            renderDevice.Shutdown();
+            engine.Shutdown();
+            return EXIT_SUCCESS;
+        }
+
         Core::LogError("Render frame failed: " + renderError);
         renderDevice.Shutdown();
         engine.Shutdown();

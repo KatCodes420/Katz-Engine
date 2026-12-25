@@ -153,6 +153,8 @@ namespace Katz::Render
 
         if (!m_device->BeginFrame(error))
         {
+            // A suspended surface is an expected skipped frame. No frame
+            // commands have been recorded; the caller can retry later.
             return false;
         }
 

@@ -592,7 +592,7 @@ namespace Katz::Render
         if (framebufferExtent.width <= 0 ||
             framebufferExtent.height <= 0)
         {
-            error = "Swapchain recreation deferred because the framebuffer is zero-sized.";
+            m_frameSuspended = true;
             return false;
         }
 
@@ -619,6 +619,7 @@ namespace Katz::Render
         }
 
         m_swapchainRecreatePending = false;
+        m_frameSuspended = false;
         return true;
     }
 
@@ -658,6 +659,7 @@ namespace Katz::Render
         m_swapchainImageAcquired = false;
         m_frameSubmittedNeedsPresent = false;
         m_swapchainRecreatePending = false;
+        m_frameSuspended = false;
         m_window = nullptr;
         m_windowed = false;
         m_shaders.Shutdown();
@@ -700,6 +702,7 @@ namespace Katz::Render
     bool VulkanRenderDevice::BeginFrame(std::string& error)
     {
         error.clear();
+        m_frameSuspended = false;
 
         if (!IsInitialized())
         {
@@ -761,7 +764,8 @@ namespace Katz::Render
                 framebufferExtent.height <= 0)
             {
                 m_swapchainRecreatePending = true;
-                error = "Rendering is suspended while the window framebuffer is zero-sized.";
+                m_frameSuspended = true;
+                // This is a normal skipped frame, not a rendering failure.
                 return false;
             }
 
@@ -859,6 +863,11 @@ namespace Katz::Render
         ++m_frameIndex;
 
         return true;
+    }
+
+    bool VulkanRenderDevice::IsFrameSuspended() const noexcept
+    {
+        return m_frameSuspended;
     }
 
     bool VulkanRenderDevice::EndFrame(std::string& error)

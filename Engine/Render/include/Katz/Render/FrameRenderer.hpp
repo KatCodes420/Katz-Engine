@@ -37,6 +37,8 @@ namespace Katz::Render
 
         [[nodiscard]] bool IsValid() const;
 
+        // Returns false with an empty error when the device is suspended.
+        // The caller can query IsFrameSuspended() and retry on a later frame.
         [[nodiscard]] bool Render(
             const Scene& scene,
             const Math::Camera& camera,

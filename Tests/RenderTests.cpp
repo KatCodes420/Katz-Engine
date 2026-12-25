@@ -200,6 +200,12 @@ int main()
         return EXIT_FAILURE;
 
     if (!Check(
+        !device.IsFrameSuspended(),
+        "Null renderer should never report a suspended frame."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
         !device.Initialize(deviceDesc, error),
         "Double initialization should be rejected."
     ))
@@ -215,6 +221,12 @@ int main()
     if (!Check(
         device.FrameIndex() == 1U,
         "First render frame should have index one."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !device.IsFrameSuspended(),
+        "An active Null render frame should not be suspended."
     ))
         return EXIT_FAILURE;
 

@@ -26,6 +26,10 @@ namespace Katz::Render
 
         virtual bool BeginFrame(std::string& error) = 0;
 
+        // True when BeginFrame was skipped because the rendering surface
+        // is temporarily unavailable, such as a minimized window.
+        [[nodiscard]] virtual bool IsFrameSuspended() const noexcept = 0;
+
         virtual bool EndFrame(std::string& error) = 0;
 
         // Discards an active frame. Calling while no frame is active is safe.

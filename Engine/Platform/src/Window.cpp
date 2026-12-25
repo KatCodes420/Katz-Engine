@@ -385,6 +385,29 @@ namespace Katz::Platform
         );
     }
 
+    void Window::Iconify() noexcept
+    {
+        if (m_handle != nullptr)
+        {
+            glfwIconifyWindow(m_handle);
+        }
+    }
+
+    void Window::Restore() noexcept
+    {
+        if (m_handle != nullptr)
+        {
+            glfwRestoreWindow(m_handle);
+        }
+    }
+
+    bool Window::IsIconified() const noexcept
+    {
+        return
+            m_handle != nullptr &&
+            glfwGetWindowAttrib(m_handle, GLFW_ICONIFIED) == GLFW_TRUE;
+    }
+
     void Window::SetTitle(std::string_view title)
     {
         if (m_handle == nullptr || title.empty())

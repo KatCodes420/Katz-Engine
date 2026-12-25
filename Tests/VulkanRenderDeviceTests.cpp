@@ -207,6 +207,14 @@ int main()
     }
 
     if (!Check(
+        !device.IsFrameSuspended(),
+        "A successfully begun headless Vulkan frame should not be suspended."
+    ))
+    {
+        return EXIT_FAILURE;
+    }
+
+    if (!Check(
         device.FrameIndex() == 1U &&
         !device.BeginFrame(error),
         "Frame index should advance and nested BeginFrame must fail."

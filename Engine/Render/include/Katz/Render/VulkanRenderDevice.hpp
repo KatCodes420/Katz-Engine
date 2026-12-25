@@ -52,6 +52,8 @@ namespace Katz::Render
 
         bool BeginFrame(std::string& error) override;
 
+        [[nodiscard]] bool IsFrameSuspended() const noexcept override;
+
         bool EndFrame(std::string& error) override;
 
         bool AbortFrame(std::string& error) override;
@@ -413,6 +415,7 @@ namespace Katz::Render
 
         bool m_initialized{false};
         bool m_frameActive{false};
+        bool m_frameSuspended{false};
         bool m_submissionPending{false};
     };
 }
