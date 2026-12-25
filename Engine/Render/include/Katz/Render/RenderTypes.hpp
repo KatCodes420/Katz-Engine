@@ -10,7 +10,8 @@ namespace Katz::Render
 {
     enum class RenderBackend : std::uint8_t
     {
-        Null
+        Null,
+        Vulkan
     };
 
     enum class BufferUsage : std::uint8_t

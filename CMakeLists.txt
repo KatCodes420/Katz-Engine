@@ -162,6 +162,7 @@ if(KATZ_ENABLE_VULKAN)
         Engine/Render/src/VulkanCommand.cpp
         Engine/Render/src/VulkanBuffer.cpp
         Engine/Render/src/VulkanBufferRegistry.cpp
+        Engine/Render/src/VulkanRenderDevice.cpp
         Engine/Render/src/VulkanImage.cpp
         Engine/Render/src/VulkanSampler.cpp
         Engine/Render/src/VulkanDescriptor.cpp
@@ -395,6 +396,23 @@ if(KATZ_BUILD_TESTS)
         add_test(
             NAME Katz.Render.VulkanBufferRegistry
             COMMAND katz_vulkan_buffer_registry_tests
+        )
+
+
+        add_executable(katz_vulkan_render_device_tests
+            Tests/VulkanRenderDeviceTests.cpp
+        )
+
+        target_link_libraries(katz_vulkan_render_device_tests
+            PRIVATE
+                Katz::Vulkan
+        )
+
+        katz_enable_warnings(katz_vulkan_render_device_tests)
+
+        add_test(
+            NAME Katz.Render.VulkanRenderDevice
+            COMMAND katz_vulkan_render_device_tests
         )
 
 
