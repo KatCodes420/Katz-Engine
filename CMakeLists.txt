@@ -160,6 +160,7 @@ if(KATZ_ENABLE_VULKAN)
     add_library(katz_vulkan
         Engine/Render/src/VulkanContext.cpp
         Engine/Render/src/VulkanCommand.cpp
+        Engine/Render/src/VulkanBuffer.cpp
     )
 
     add_library(Katz::Vulkan ALIAS katz_vulkan)
@@ -352,6 +353,23 @@ if(KATZ_BUILD_TESTS)
         add_test(
             NAME Katz.Render.VulkanCommands
             COMMAND katz_vulkan_command_tests
+        )
+
+
+        add_executable(katz_vulkan_buffer_tests
+            Tests/VulkanBufferTests.cpp
+        )
+
+        target_link_libraries(katz_vulkan_buffer_tests
+            PRIVATE
+                Katz::Vulkan
+        )
+
+        katz_enable_warnings(katz_vulkan_buffer_tests)
+
+        add_test(
+            NAME Katz.Render.VulkanBuffers
+            COMMAND katz_vulkan_buffer_tests
         )
     endif()
 
