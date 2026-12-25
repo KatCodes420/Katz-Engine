@@ -122,24 +122,40 @@ int main()
         float v;
     };
 
-    constexpr std::array<TexturedVertex, 3U> vertices{{
-        {-0.75F, -0.75F, 0.0F, 0.0F},
-        { 0.75F, -0.75F, 1.0F, 0.0F},
-        { 0.00F,  0.75F, 0.5F, 1.0F}
+    constexpr std::array<TexturedVertex, 6U> vertices{{
+        {-0.95F, -0.75F, 0.0F, 0.0F},
+        {-0.05F, -0.75F, 1.0F, 0.0F},
+        {-0.50F,  0.75F, 0.5F, 1.0F},
+
+        { 0.05F, -0.75F, 0.0F, 0.0F},
+        { 0.95F, -0.75F, 1.0F, 0.0F},
+        { 0.50F,  0.75F, 0.5F, 1.0F}
     }};
 
-    constexpr std::array<std::uint16_t, 3U> indices{
+    constexpr std::array<std::uint16_t, 6U> indices{
+        0U, 1U, 2U,
         0U, 1U, 2U
     };
 
-    constexpr std::array<float, 4U> tint{
+    constexpr std::array<float, 4U> tintA{
         0.5F, 0.75F, 0.5F, 1.0F
     };
 
-    constexpr std::array<std::byte, 4U> texel{
+    constexpr std::array<float, 4U> tintB{
+        1.0F, 0.5F, 0.75F, 1.0F
+    };
+
+    constexpr std::array<std::byte, 4U> texelA{
         std::byte{204U},
         std::byte{102U},
         std::byte{153U},
+        std::byte{255U}
+    };
+
+    constexpr std::array<std::byte, 4U> texelB{
+        std::byte{51U},
+        std::byte{204U},
+        std::byte{102U},
         std::byte{255U}
     };
 
@@ -231,12 +247,17 @@ int main()
     );
 
     BufferDesc uniformBufferDesc{};
-    uniformBufferDesc.sizeBytes = sizeof(tint);
+    uniformBufferDesc.sizeBytes = sizeof(tintA);
     uniformBufferDesc.usage = BufferUsage::Uniform;
 
     const BufferCreateResult uniformBuffer = device.CreateBuffer(
         uniformBufferDesc,
-        std::as_bytes(std::span{tint})
+        std::as_bytes(std::span{tintA})
+    );
+
+    const BufferCreateResult uniformBufferB = device.CreateBuffer(
+        uniformBufferDesc,
+        std::as_bytes(std::span{tintB})
     );
 
     KATZ_REQUIRE_CREATED(
@@ -249,7 +270,11 @@ int main()
     );
     KATZ_REQUIRE_CREATED(
         uniformBuffer,
-        "Textured uniform buffer creation should succeed."
+        "First textured uniform buffer creation should succeed."
+    );
+    KATZ_REQUIRE_CREATED(
+        uniformBufferB,
+        "Second textured uniform buffer creation should succeed."
     );
 
     // Source texture used by the fragment shader.
@@ -260,7 +285,12 @@ int main()
 
     const TextureCreateResult sourceTexture = device.CreateTexture(
         sourceTextureDesc,
-        texel
+        texelA
+    );
+
+    const TextureCreateResult sourceTextureB = device.CreateTexture(
+        sourceTextureDesc,
+        texelB
     );
 
     // Offscreen render target.
@@ -275,7 +305,11 @@ int main()
 
     KATZ_REQUIRE_CREATED(
         sourceTexture,
-        "Sampled texture creation should succeed."
+        "First sampled texture creation should succeed."
+    );
+    KATZ_REQUIRE_CREATED(
+        sourceTextureB,
+        "Second sampled texture creation should succeed."
     );
     KATZ_REQUIRE_CREATED(
         targetTexture,
@@ -329,9 +363,16 @@ int main()
     const DescriptorSetCreateResult descriptorSet =
         device.CreateDescriptorSet(descriptorLayout.handle);
 
+    const DescriptorSetCreateResult descriptorSetB =
+        device.CreateDescriptorSet(descriptorLayout.handle);
+
     KATZ_REQUIRE_CREATED(
         descriptorSet,
-        "Textured material descriptor set creation should succeed."
+        "First material descriptor set creation should succeed."
+    );
+    KATZ_REQUIRE_CREATED(
+        descriptorSetB,
+        "Second material descriptor set creation should succeed."
     );
 
     KATZ_REQUIRE_OPERATION(
@@ -341,7 +382,7 @@ int main()
             0U,
             uniformBuffer.handle,
             0U,
-            sizeof(tint),
+            sizeof(tintA),
             error
         ),
         "Uniform descriptor write should succeed."
@@ -366,8 +407,52 @@ int main()
             sampler.handle,
             error
         ),
-        "Sampler descriptor write should succeed."
+        "First material sampler descriptor write should succeed."
     );
+
+    KATZ_REQUIRE_OPERATION(
+        device.WriteDescriptorBuffer(
+            descriptorSetB.handle,
+            0U,
+            0U,
+            uniformBufferB.handle,
+            0U,
+            sizeof(tintB),
+            error
+        ),
+        "Second material uniform descriptor write should succeed."
+    );
+
+    KATZ_REQUIRE_OPERATION(
+        device.WriteDescriptorTexture(
+            descriptorSetB.handle,
+            1U,
+            0U,
+            sourceTextureB.handle,
+            error
+        ),
+        "Second material texture descriptor write should succeed."
+    );
+
+    KATZ_REQUIRE_OPERATION(
+        device.WriteDescriptorSampler(
+            descriptorSetB.handle,
+            2U,
+            0U,
+            sampler.handle,
+            error
+        ),
+        "Second material sampler descriptor write should succeed."
+    );
+
+    if (!Check(
+        device.IsDescriptorSetComplete(descriptorSet.handle) &&
+        device.IsDescriptorSetComplete(descriptorSetB.handle),
+        "Both material descriptor sets should be complete."
+    ))
+    {
+        return EXIT_FAILURE;
+    }
 
     // Pipeline declares position at location 0 and UV at location 1.
     GraphicsPipelineDesc pipelineDesc{};
@@ -422,40 +507,92 @@ int main()
         return EXIT_FAILURE;
     }
 
-    // Build the indexed Mesh abstraction.
-    MeshDesc meshDesc{};
-    meshDesc.vertexBuffer = vertexBuffer.handle;
-    meshDesc.vertexCount = static_cast<std::uint32_t>(vertices.size());
-    meshDesc.vertexStrideBytes = sizeof(TexturedVertex);
-    meshDesc.indexBuffer = indexBuffer.handle;
-    meshDesc.indexCount = static_cast<std::uint32_t>(indices.size());
-    meshDesc.indexType = IndexType::UInt16;
+    MaterialDesc materialDescB{};
+    materialDescB.pipeline = pipeline.handle;
+    materialDescB.descriptorSets = {descriptorSetB.handle};
 
-    const auto mesh = Mesh::Create(device, meshDesc, error);
+    const auto materialB = Material::Create(
+        device,
+        materialDescB,
+        error
+    );
 
     if (!Check(
-        mesh.has_value(),
-        "Indexed position/UV mesh creation should succeed."
+        materialB.has_value(),
+        "Second textured material creation should succeed."
     ))
     {
         std::cerr << error << '\n';
         return EXIT_FAILURE;
     }
 
-    // Connect both into a Renderable.
-    RenderableDesc renderableDesc{};
-    renderableDesc.mesh = *mesh;
-    renderableDesc.material = *material;
+    // Two indexed meshes share buffers but use distinct vertex/index ranges.
+    MeshDesc meshDescA{};
+    meshDescA.vertexBuffer = vertexBuffer.handle;
+    meshDescA.vertexCount = 3U;
+    meshDescA.vertexStrideBytes = sizeof(TexturedVertex);
+    meshDescA.indexBuffer = indexBuffer.handle;
+    meshDescA.indexCount = 3U;
+    meshDescA.indexType = IndexType::UInt16;
 
-    const auto renderable = Renderable::Create(
+    const auto meshA = Mesh::Create(device, meshDescA, error);
+
+    if (!Check(
+        meshA.has_value(),
+        "First indexed textured mesh creation should succeed."
+    ))
+    {
+        std::cerr << error << '\n';
+        return EXIT_FAILURE;
+    }
+
+    MeshDesc meshDescB = meshDescA;
+    meshDescB.vertexBufferOffset = 3U * sizeof(TexturedVertex);
+    meshDescB.indexBufferOffset = 3U * sizeof(std::uint16_t);
+
+    const auto meshB = Mesh::Create(device, meshDescB, error);
+
+    if (!Check(
+        meshB.has_value(),
+        "Second indexed textured mesh creation should succeed."
+    ))
+    {
+        std::cerr << error << '\n';
+        return EXIT_FAILURE;
+    }
+
+    RenderableDesc renderableDescA{};
+    renderableDescA.mesh = *meshA;
+    renderableDescA.material = *material;
+
+    const auto renderableA = Renderable::Create(
         device,
-        renderableDesc,
+        renderableDescA,
         error
     );
 
     if (!Check(
-        renderable.has_value() && renderable->IsValid(),
-        "Textured mesh and material should create a valid renderable."
+        renderableA.has_value() && renderableA->IsValid(),
+        "First textured renderable should be valid."
+    ))
+    {
+        std::cerr << error << '\n';
+        return EXIT_FAILURE;
+    }
+
+    RenderableDesc renderableDescB{};
+    renderableDescB.mesh = *meshB;
+    renderableDescB.material = *materialB;
+
+    const auto renderableB = Renderable::Create(
+        device,
+        renderableDescB,
+        error
+    );
+
+    if (!Check(
+        renderableB.has_value() && renderableB->IsValid(),
+        "Second textured renderable should be valid."
     ))
     {
         std::cerr << error << '\n';
@@ -517,8 +654,13 @@ int main()
     );
 
     KATZ_REQUIRE_OPERATION(
-        renderable->Draw(error),
-        "Renderable should bind its material and submit its indexed mesh."
+        renderableA->Draw(error),
+        "First renderable should bind material A and submit mesh A."
+    );
+
+    KATZ_REQUIRE_OPERATION(
+        renderableB->Draw(error),
+        "Second renderable should switch to material B and submit mesh B."
     );
 
     KATZ_REQUIRE_OPERATION(
@@ -529,10 +671,10 @@ int main()
     const RenderFrameStats stats = device.GetLastFrameStats();
 
     if (!Check(
-        stats.drawCallCount == 1U &&
-        stats.indexedDrawCallCount == 1U &&
+        stats.drawCallCount == 2U &&
+        stats.indexedDrawCallCount == 2U &&
         stats.clearCallCount == 1U,
-        "Frame should record one indexed draw and one color clear."
+        "Frame should record two indexed draws and one color clear."
     ))
     {
         std::cerr
@@ -550,7 +692,12 @@ int main()
 
     KATZ_REQUIRE_OPERATION(
         device.DestroyDescriptorSet(descriptorSet.handle, error),
-        "Material descriptor set destruction should succeed."
+        "First material descriptor set destruction should succeed."
+    );
+
+    KATZ_REQUIRE_OPERATION(
+        device.DestroyDescriptorSet(descriptorSetB.handle, error),
+        "Second material descriptor set destruction should succeed."
     );
 
     KATZ_REQUIRE_OPERATION(
@@ -570,7 +717,12 @@ int main()
 
     KATZ_REQUIRE_OPERATION(
         device.DestroyTexture(sourceTexture.handle, error),
-        "Sampled texture destruction should succeed."
+        "First sampled texture destruction should succeed."
+    );
+
+    KATZ_REQUIRE_OPERATION(
+        device.DestroyTexture(sourceTextureB.handle, error),
+        "Second sampled texture destruction should succeed."
     );
 
     KATZ_REQUIRE_OPERATION(
@@ -580,7 +732,12 @@ int main()
 
     KATZ_REQUIRE_OPERATION(
         device.DestroyBuffer(uniformBuffer.handle, error),
-        "Uniform buffer destruction should succeed."
+        "First uniform buffer destruction should succeed."
+    );
+
+    KATZ_REQUIRE_OPERATION(
+        device.DestroyBuffer(uniformBufferB.handle, error),
+        "Second uniform buffer destruction should succeed."
     );
 
     KATZ_REQUIRE_OPERATION(
@@ -614,7 +771,7 @@ int main()
     }
 
     std::cout
-        << "[PASS] Vulkan textured Renderable, Material, indexed Mesh, "
+        << "[PASS] Two Vulkan textured Renderables, distinct Materials, "
         << "position/UV vertex input and descriptor binding.\n";
 
     return EXIT_SUCCESS;
