@@ -47,6 +47,10 @@ namespace Katz::Render
         [[nodiscard]] VkDeviceMemory GetMemory() const noexcept;
 
         [[nodiscard]] VkDeviceSize GetSize() const noexcept;
+        [[nodiscard]] VkBufferUsageFlags GetUsage() const noexcept;
+        [[nodiscard]] bool IsCompatibleWith(
+            const VulkanContext& context
+        ) const noexcept;
         [[nodiscard]] VkDeviceSize GetAllocationSize() const noexcept;
 
         [[nodiscard]] VkMemoryPropertyFlags GetMemoryProperties() const noexcept;
@@ -101,6 +105,7 @@ namespace Katz::Render
         VkDeviceMemory m_memory{VK_NULL_HANDLE};
 
         VkDeviceSize m_size{0U};
+        VkBufferUsageFlags m_usage{0U};
         VkDeviceSize m_allocationSize{0U};
         VkDeviceSize m_nonCoherentAtomSize{1U};
 

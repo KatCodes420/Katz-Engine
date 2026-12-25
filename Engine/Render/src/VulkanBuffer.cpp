@@ -100,6 +100,7 @@ namespace Katz::Render
         m_memory = std::exchange(other.m_memory, VK_NULL_HANDLE);
 
         m_size = std::exchange(other.m_size, 0U);
+        m_usage = std::exchange(other.m_usage, 0U);
         m_allocationSize = std::exchange(other.m_allocationSize, 0U);
         m_nonCoherentAtomSize =
             std::exchange(other.m_nonCoherentAtomSize, 1U);
@@ -234,6 +235,7 @@ namespace Katz::Render
         m_buffer = buffer;
         m_memory = memory;
         m_size = desc.size;
+        m_usage = desc.usage;
         m_allocationSize = requirements.size;
         m_memoryProperties = selectedProperties;
 
@@ -273,6 +275,7 @@ namespace Katz::Render
         m_buffer = VK_NULL_HANDLE;
         m_memory = VK_NULL_HANDLE;
         m_size = 0U;
+        m_usage = 0U;
         m_allocationSize = 0U;
         m_nonCoherentAtomSize = 1U;
         m_memoryProperties = 0U;
@@ -305,6 +308,18 @@ namespace Katz::Render
     VkDeviceSize VulkanBuffer::GetSize() const noexcept
     {
         return m_size;
+    }
+
+    VkBufferUsageFlags VulkanBuffer::GetUsage() const noexcept
+    {
+        return m_usage;
+    }
+
+    bool VulkanBuffer::IsCompatibleWith(
+        const VulkanContext& context
+    ) const noexcept
+    {
+        return m_context == &context;
     }
 
     VkDeviceSize VulkanBuffer::GetAllocationSize() const noexcept
