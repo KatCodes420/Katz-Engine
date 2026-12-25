@@ -35,13 +35,6 @@ namespace Katz::Assets
 
     namespace
     {
-        bool IsTerminal(AssetStatus status) noexcept
-        {
-            return status == AssetStatus::Succeeded ||
-                   status == AssetStatus::Failed ||
-                   status == AssetStatus::Cancelled;
-        }
-
         void SetFailure(
             const std::shared_ptr<Detail::AssetRequestState>& state,
             std::string error
