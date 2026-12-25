@@ -518,6 +518,76 @@ namespace Katz::Platform
         return {true, std::move(data), {}};
     }
 
+    std::optional<FileMetadata> FileSystem::GetMetadata(
+        std::string_view virtualPath,
+        std::string& error
+    ) const
+    {
+        error.clear();
+
+        const auto resolved = Resolve(virtualPath, error);
+
+        if (!resolved)
+        {
+            return std::nullopt;
+        }
+
+        std::error_code ec;
+
+        const bool regularFile = std::filesystem::is_regular_file(
+            resolved->physicalPath,
+            ec
+        );
+
+        if (ec)
+        {
+            error = ErrorMessage("Unable to inspect file", ec);
+            return std::nullopt;
+        }
+
+        if (!regularFile)
+        {
+            error = "Path does not refer to a regular file.";
+            return std::nullopt;
+        }
+
+        const auto fileSize = std::filesystem::file_size(
+            resolved->physicalPath,
+            ec
+        );
+
+        if (ec)
+        {
+            error = ErrorMessage("Unable to get file size", ec);
+            return std::nullopt;
+        }
+
+        const auto modified = std::filesystem::last_write_time(
+            resolved->physicalPath,
+            ec
+        );
+
+        if (ec)
+        {
+            error = ErrorMessage("Unable to get file modification time", ec);
+            return std::nullopt;
+        }
+
+        if (fileSize >
+            static_cast<std::uintmax_t>(
+                std::numeric_limits<std::uint64_t>::max()
+            ))
+        {
+            error = "File size exceeds the supported metadata range.";
+            return std::nullopt;
+        }
+
+        return FileMetadata{
+            static_cast<std::uint64_t>(fileSize),
+            modified
+        };
+    }
+
     bool FileSystem::Exists(
         std::string_view virtualPath,
         std::string& error

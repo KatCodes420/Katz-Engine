@@ -1,6 +1,7 @@
 #pragma once
 
 #include <filesystem>
+#include <cstdint>
 #include <optional>
 #include <shared_mutex>
 #include <string>
@@ -29,6 +30,12 @@ namespace Katz::Platform
         bool success{false};
         std::vector<std::byte> data;
         std::string error;
+    };
+
+    struct FileMetadata final
+    {
+        std::uint64_t sizeBytes{0};
+        std::filesystem::file_time_type lastWriteTime{};
     };
 
     struct ResolvedVirtualPath final
@@ -68,6 +75,11 @@ namespace Katz::Platform
 
         [[nodiscard]] BinaryFileResult ReadBinaryFile(
             std::string_view virtualPath
+        ) const;
+
+        [[nodiscard]] std::optional<FileMetadata> GetMetadata(
+            std::string_view virtualPath,
+            std::string& error
         ) const;
 
         [[nodiscard]] bool Exists(

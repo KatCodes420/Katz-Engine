@@ -130,6 +130,21 @@ int main()
     ))
         return EXIT_FAILURE;
 
+    const auto fileMetadata =
+        fileSystem.GetMetadata("project://Assets/hello.txt", error);
+
+    if (!Check(
+        fileMetadata.has_value(),
+        "File metadata should be available."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        fileMetadata->sizeBytes == expectedText.size(),
+        "Filesystem metadata should report the correct size."
+    ))
+        return EXIT_FAILURE;
+
     // Existence checks.
     if (!Check(
         fileSystem.Exists(
@@ -277,6 +292,31 @@ int main()
     ))
         return EXIT_FAILURE;
 
+    if (!Check(
+        resource->metadata.type ==
+            Katz::Resources::ResourceType::Text,
+        "Text files should be identified as Text resources."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        resource->metadata.sizeBytes == expectedText.size(),
+        "Resource metadata should contain the correct size."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        resourceManager.GetReferenceCount(loaded.handle) == 1U,
+        "Resource manager should track external references."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        resourceManager.CachedBytes() == expectedText.size(),
+        "Resource manager should account for cached bytes."
+    ))
+        return EXIT_FAILURE;
+
     // Loading the same path should reuse the cached handle.
     const auto cached =
         resourceManager.Load("PROJECT://Assets/hello.txt");
@@ -365,6 +405,231 @@ int main()
         "Loading a missing resource should fail."
     ))
         return EXIT_FAILURE;
+
+    // Resource type identification, memory budget, and LRU eviction.
+    const std::string smallText = "x";
+
+    const auto smallWrite = fileSystem.WriteTextFile(
+        "project://Assets/small.bin",
+        smallText
+    );
+
+    if (!Check(
+        smallWrite.success,
+        "Small test resource should be written."
+    ))
+        return EXIT_FAILURE;
+
+    Katz::Resources::ResourceManager lruManager(
+        fileSystem,
+        static_cast<std::uint64_t>(expectedText.size())
+    );
+
+    const auto largeResource =
+        lruManager.Load("project://Assets/hello.txt");
+
+    if (!Check(
+        largeResource.Succeeded(),
+        "Resource within the memory budget should load."
+    ))
+        return EXIT_FAILURE;
+
+    const auto smallResource =
+        lruManager.Load("project://Assets/small.bin");
+
+    if (!Check(
+        smallResource.Succeeded(),
+        "A new resource should load after LRU eviction."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !lruManager.IsLoaded(largeResource.handle),
+        "The least recently used unreferenced resource should be evicted."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        lruManager.IsLoaded(smallResource.handle) &&
+        lruManager.CachedBytes() == smallText.size(),
+        "Cache accounting should reflect the remaining resource."
+    ))
+        return EXIT_FAILURE;
+
+    const auto smallResourceData =
+        lruManager.Get(smallResource.handle);
+
+    if (!Check(
+        smallResourceData != nullptr &&
+        smallResourceData->metadata.type ==
+            Katz::Resources::ResourceType::Binary,
+        "Binary resources should be identified correctly."
+    ))
+        return EXIT_FAILURE;
+
+    // A referenced resource cannot be evicted to satisfy a smaller budget.
+    Katz::Resources::ResourceManager pinnedManager(
+        fileSystem,
+        static_cast<std::uint64_t>(expectedText.size())
+    );
+
+    const auto pinnedLoad =
+        pinnedManager.Load("project://Assets/hello.txt");
+
+    if (!Check(
+        pinnedLoad.Succeeded(),
+        "Pinned-manager test resource should load."
+    ))
+        return EXIT_FAILURE;
+
+    auto pinnedResource = pinnedManager.Get(pinnedLoad.handle);
+
+    if (!Check(
+        pinnedResource != nullptr,
+        "Pinned resource should be available."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        pinnedManager.GetReferenceCount(pinnedLoad.handle) == 1U,
+        "Pinned resource should have one external reference."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !pinnedManager.SetMemoryBudget(1U),
+        "A lower budget should fail when a resource is pinned."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        pinnedManager.CachedBytes() == expectedText.size(),
+        "Pinned resource data should not be evicted."
+    ))
+        return EXIT_FAILURE;
+
+    pinnedResource.reset();
+
+    if (!Check(
+        pinnedManager.EvictUnused() == 1U,
+        "Unreferenced resources should be evictable."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        pinnedManager.CachedBytes() == 0U,
+        "Eviction should update cache memory accounting."
+    ))
+        return EXIT_FAILURE;
+
+    const auto oversizedLoad =
+        pinnedManager.Load("project://Assets/hello.txt");
+
+    if (!Check(
+        !oversizedLoad.Succeeded(),
+        "A resource larger than the configured budget must be rejected."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        pinnedManager.SetMemoryBudget(0U),
+        "A zero memory budget should restore unlimited caching."
+    ))
+        return EXIT_FAILURE;
+
+    // Manual resource reload after the source file changes.
+    const std::string originalReloadText = "resource version one";
+    const std::string updatedReloadText =
+        "resource version two with additional data";
+
+    const auto initialReloadWrite = fileSystem.WriteTextFile(
+        "project://Assets/reload.txt",
+        originalReloadText
+    );
+
+    if (!Check(
+        initialReloadWrite.success,
+        "Reload test file should be created."
+    ))
+        return EXIT_FAILURE;
+
+    Katz::Resources::ResourceManager reloadManager(fileSystem);
+
+    const auto reloadLoad =
+        reloadManager.Load("project://Assets/reload.txt");
+
+    if (!Check(
+        reloadLoad.Succeeded(),
+        "Reload test resource should load."
+    ))
+        return EXIT_FAILURE;
+
+    auto reloadPin = reloadManager.Get(reloadLoad.handle);
+
+    if (!Check(
+        reloadPin != nullptr,
+        "Reload resource should be accessible."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !reloadManager.Reload(reloadLoad.handle).success,
+        "Reload should be rejected while external references exist."
+    ))
+        return EXIT_FAILURE;
+
+    reloadPin.reset();
+
+    const auto updatedReloadWrite = fileSystem.WriteTextFile(
+        "project://Assets/reload.txt",
+        updatedReloadText
+    );
+
+    if (!Check(
+        updatedReloadWrite.success,
+        "Updated resource file should be written."
+    ))
+        return EXIT_FAILURE;
+
+    const auto reloadResult =
+        reloadManager.ReloadIfChanged(reloadLoad.handle);
+
+    if (!Check(
+        reloadResult.success && reloadResult.reloaded,
+        "Modified resources should reload successfully."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        reloadManager.IsLoaded(reloadLoad.handle),
+        "Reload should preserve the existing resource handle."
+    ))
+        return EXIT_FAILURE;
+
+    const auto updatedResource =
+        reloadManager.Get(reloadLoad.handle);
+
+    if (!Check(
+        updatedResource != nullptr &&
+        updatedResource->data.size() == updatedReloadText.size(),
+        "Reload should replace the resource data."
+    ))
+        return EXIT_FAILURE;
+
+    updatedResource.reset();
+
+    const auto unchangedReload =
+        reloadManager.ReloadIfChanged(reloadLoad.handle);
+
+    if (!Check(
+        unchangedReload.success && !unchangedReload.reloaded,
+        "Unchanged resources should not reload unnecessarily."
+    ))
+        return EXIT_FAILURE;
+
+    reloadManager.Clear();
+    lruManager.Clear();
+    pinnedManager.Clear();
 
     if (!Check(
         fileSystem.Unmount("project"),
