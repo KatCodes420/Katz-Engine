@@ -86,6 +86,28 @@ add_library(katz_jobs
 
 add_library(Katz::Jobs ALIAS katz_jobs)
 
+# Asset streaming
+add_library(katz_assets
+    Engine/Assets/src/AssetStreamer.cpp
+)
+
+add_library(Katz::Assets ALIAS katz_assets)
+
+target_include_directories(katz_assets
+    PUBLIC
+        "${CMAKE_CURRENT_SOURCE_DIR}/Engine/Assets/include"
+)
+
+target_compile_features(katz_assets PUBLIC cxx_std_20)
+
+target_link_libraries(katz_assets
+    PUBLIC
+        Katz::Resources
+        Katz::Jobs
+)
+
+katz_enable_warnings(katz_assets)
+
 target_link_libraries(katz_resources PUBLIC Katz::Jobs)
 
 target_include_directories(katz_jobs PUBLIC
@@ -157,5 +179,21 @@ if(KATZ_BUILD_TESTS)
     add_test(
         NAME Katz.Jobs.WorkersAndDependencies
         COMMAND katz_job_tests
+    )
+
+    add_executable(katz_asset_tests
+        Tests/AssetStreamerTests.cpp
+    )
+
+    target_link_libraries(katz_asset_tests
+        PRIVATE
+            Katz::Assets
+    )
+
+    katz_enable_warnings(katz_asset_tests)
+
+    add_test(
+        NAME Katz.Assets.BatchStreaming
+        COMMAND katz_asset_tests
     )
 endif()
