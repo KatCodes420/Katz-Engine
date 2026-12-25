@@ -30,6 +30,8 @@ namespace Katz::Render
 
         [[nodiscard]] virtual std::uint64_t FrameIndex() const noexcept = 0;
 
+        [[nodiscard]] virtual RenderFrameStats GetLastFrameStats() const noexcept = 0;
+
         [[nodiscard]] virtual GraphicsPipelineCreateResult
         CreateGraphicsPipeline(
             const GraphicsPipelineDesc& desc
@@ -48,6 +50,41 @@ namespace Katz::Render
         GetGraphicsPipelineDesc(
             GraphicsPipelineHandle handle
         ) const noexcept = 0;
+
+        virtual bool BindGraphicsPipeline(
+            GraphicsPipelineHandle handle,
+            std::string& error
+        ) = 0;
+
+        virtual bool BindVertexBuffer(
+            BufferHandle handle,
+            std::uint64_t offset,
+            std::string& error
+        ) = 0;
+
+        virtual bool BindIndexBuffer(
+            BufferHandle handle,
+            std::uint64_t offset,
+            IndexType indexType,
+            std::string& error
+        ) = 0;
+
+        virtual bool Draw(
+            std::uint32_t vertexCount,
+            std::uint32_t instanceCount,
+            std::uint32_t firstVertex,
+            std::uint32_t firstInstance,
+            std::string& error
+        ) = 0;
+
+        virtual bool DrawIndexed(
+            std::uint32_t indexCount,
+            std::uint32_t instanceCount,
+            std::uint32_t firstIndex,
+            std::int32_t vertexOffset,
+            std::uint32_t firstInstance,
+            std::string& error
+        ) = 0;
 
         [[nodiscard]] virtual ShaderCreateResult CreateShader(
             const ShaderDesc& desc,

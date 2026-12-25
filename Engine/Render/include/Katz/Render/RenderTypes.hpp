@@ -21,6 +21,12 @@ namespace Katz::Render
         Staging
     };
 
+    enum class IndexType : std::uint8_t
+    {
+        UInt16,
+        UInt32
+    };
+
     enum class TextureFormat : std::uint8_t
     {
         R8_UNorm,
@@ -194,6 +200,13 @@ namespace Katz::Render
         ShaderHandle vertexShader{};
         ShaderHandle fragmentShader{};
         PrimitiveTopology topology{PrimitiveTopology::TriangleList};
+    };
+
+    struct RenderFrameStats final
+    {
+        std::uint64_t commandCount{0};
+        std::uint64_t drawCallCount{0};
+        std::uint64_t indexedDrawCallCount{0};
     };
 
     struct RenderDeviceDesc final

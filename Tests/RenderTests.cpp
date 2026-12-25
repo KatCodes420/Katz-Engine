@@ -38,6 +38,7 @@ int main()
     using Katz::Render::ShaderStage;
     using Katz::Render::GraphicsPipelineDesc;
     using Katz::Render::PrimitiveTopology;
+    using Katz::Render::IndexType;
 
     NullRenderDevice device;
 
@@ -851,6 +852,18 @@ int main()
     ))
         return EXIT_FAILURE;
 
+    BufferDesc indexBufferDesc;
+    indexBufferDesc.sizeBytes = 32U;
+    indexBufferDesc.usage = BufferUsage::Index;
+
+    const auto indexBuffer = device.CreateBuffer(indexBufferDesc);
+
+    if (!Check(
+        indexBuffer.Succeeded(),
+        "Index buffer creation should succeed."
+    ))
+        return EXIT_FAILURE;
+
     // Pipeline-owned shader snapshots must survive source destruction.
     if (!Check(
         device.DestroyShader(vertexPipelineShader.handle, error),
@@ -883,12 +896,266 @@ int main()
     ))
         return EXIT_FAILURE;
 
+
+    // --------------------------------------------------------
+    // Command recording and draw submission tests.
+    // --------------------------------------------------------
+
+    // Commands cannot be recorded outside a frame.
+    if (!Check(
+        !device.BindGraphicsPipeline(reusedPipeline.handle, error),
+        "Pipeline binding outside a frame must fail."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !device.BindVertexBuffer(reused.handle, 0U, error),
+        "Vertex buffer binding outside a frame must fail."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !device.Draw(3U, 1U, 0U, 0U, error),
+        "Draw outside a frame must fail."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        device.BeginFrame(error),
+        "Command recording frame should begin successfully."
+    ))
+        return EXIT_FAILURE;
+
+    // Draws require a pipeline and vertex buffer.
+    if (!Check(
+        !device.Draw(3U, 1U, 0U, 0U, error),
+        "Draw without a bound pipeline must fail."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !device.BindGraphicsPipeline({}, error),
+        "Invalid pipeline handles must be rejected during binding."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        device.BindGraphicsPipeline(reusedPipeline.handle, error),
+        "Valid graphics pipeline binding should succeed."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !device.BindVertexBuffer(indexBuffer.handle, 0U, error),
+        "Index buffers must not be accepted as vertex buffers."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        device.BindVertexBuffer(reused.handle, 0U, error),
+        "Valid vertex buffer binding should succeed."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !device.BindIndexBuffer(
+            reused.handle,
+            0U,
+            IndexType::UInt16,
+            error
+        ),
+        "Vertex buffers must not be accepted as index buffers."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !device.BindIndexBuffer(
+            indexBuffer.handle,
+            1U,
+            IndexType::UInt16,
+            error
+        ),
+        "Misaligned index buffer offsets must be rejected."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !device.BindIndexBuffer(
+            indexBuffer.handle,
+            0U,
+            static_cast<IndexType>(255U),
+            error
+        ),
+        "Unsupported index types must be rejected."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !device.Draw(0U, 1U, 0U, 0U, error),
+        "Zero-vertex draw commands must be rejected."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !device.Draw(3U, 0U, 0U, 0U, error),
+        "Zero-instance draw commands must be rejected."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        device.Draw(3U, 1U, 0U, 0U, error),
+        "Valid non-indexed draw should succeed."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        device.BindIndexBuffer(
+            indexBuffer.handle,
+            0U,
+            IndexType::UInt16,
+            error
+        ),
+        "Valid 16-bit index buffer binding should succeed."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !device.DrawIndexed(1U, 1U, 16U, 0, 0U, error),
+        "Indexed draws beyond index buffer capacity must fail."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !device.DrawIndexed(0U, 1U, 0U, 0, 0U, error),
+        "Zero-index draw commands must be rejected."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        device.DrawIndexed(6U, 1U, 0U, 0, 0U, error),
+        "Valid indexed draw should succeed."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        device.EndFrame(error),
+        "Command recording frame should submit successfully."
+    ))
+        return EXIT_FAILURE;
+
+    const auto firstFrameStats = device.GetLastFrameStats();
+
+    if (!Check(
+        firstFrameStats.commandCount == 5U &&
+        firstFrameStats.drawCallCount == 2U &&
+        firstFrameStats.indexedDrawCallCount == 1U,
+        "Submitted frame statistics should count bindings and draw calls."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !device.Draw(3U, 1U, 0U, 0U, error),
+        "Draw after frame submission must fail."
+    ))
+        return EXIT_FAILURE;
+
+    // A new frame must reset pipeline and buffer binding state.
+    if (!Check(
+        device.BeginFrame(error),
+        "A second command recording frame should begin successfully."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !device.Draw(3U, 1U, 0U, 0U, error),
+        "Pipeline and buffer bindings must not carry over between frames."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        device.BindGraphicsPipeline(secondPipeline.handle, error),
+        "Pipeline binding in the second frame should succeed."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        device.BindVertexBuffer(reused.handle, 0U, error),
+        "Vertex buffer binding in the second frame should succeed."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        device.BindIndexBuffer(
+            indexBuffer.handle,
+            0U,
+            IndexType::UInt32,
+            error
+        ),
+        "Valid 32-bit index buffer binding should succeed."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        device.DrawIndexed(2U, 1U, 0U, -1, 0U, error),
+        "Valid 32-bit indexed draw should succeed."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        device.EndFrame(error),
+        "Second command frame should submit successfully."
+    ))
+        return EXIT_FAILURE;
+
+    const auto secondFrameStats = device.GetLastFrameStats();
+
+    if (!Check(
+        secondFrameStats.commandCount == 4U &&
+        secondFrameStats.drawCallCount == 1U &&
+        secondFrameStats.indexedDrawCallCount == 1U,
+        "Second frame statistics should be independent of the first frame."
+    ))
+        return EXIT_FAILURE;
+
+    // Empty frames must produce zero command and draw statistics.
+    if (!Check(
+        device.BeginFrame(error),
+        "Empty frame should begin successfully."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        device.EndFrame(error),
+        "Empty frame should submit successfully."
+    ))
+        return EXIT_FAILURE;
+
+    const auto emptyFrameStats = device.GetLastFrameStats();
+
+    if (!Check(
+        emptyFrameStats.commandCount == 0U &&
+        emptyFrameStats.drawCallCount == 0U &&
+        emptyFrameStats.indexedDrawCallCount == 0U,
+        "Empty frame statistics should all be zero."
+    ))
+        return EXIT_FAILURE;
+
     // Shutdown invalidates outstanding handles.
     device.Shutdown();
 
     if (!Check(
         !device.IsInitialized(),
         "Shutdown should disable the render device."
+    ))
+        return EXIT_FAILURE;
+
+    const auto shutdownStats = device.GetLastFrameStats();
+
+    if (!Check(
+        shutdownStats.commandCount == 0U &&
+        shutdownStats.drawCallCount == 0U &&
+        shutdownStats.indexedDrawCallCount == 0U,
+        "Shutdown should clear render frame statistics."
     ))
         return EXIT_FAILURE;
 

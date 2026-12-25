@@ -33,6 +33,8 @@ namespace Katz::Render
 
         [[nodiscard]] std::uint64_t FrameIndex() const noexcept override;
 
+        [[nodiscard]] RenderFrameStats GetLastFrameStats() const noexcept override;
+
         [[nodiscard]] GraphicsPipelineCreateResult
         CreateGraphicsPipeline(
             const GraphicsPipelineDesc& desc
@@ -51,6 +53,41 @@ namespace Katz::Render
         GetGraphicsPipelineDesc(
             GraphicsPipelineHandle handle
         ) const noexcept override;
+
+        bool BindGraphicsPipeline(
+            GraphicsPipelineHandle handle,
+            std::string& error
+        ) override;
+
+        bool BindVertexBuffer(
+            BufferHandle handle,
+            std::uint64_t offset,
+            std::string& error
+        ) override;
+
+        bool BindIndexBuffer(
+            BufferHandle handle,
+            std::uint64_t offset,
+            IndexType indexType,
+            std::string& error
+        ) override;
+
+        bool Draw(
+            std::uint32_t vertexCount,
+            std::uint32_t instanceCount,
+            std::uint32_t firstVertex,
+            std::uint32_t firstInstance,
+            std::string& error
+        ) override;
+
+        bool DrawIndexed(
+            std::uint32_t indexCount,
+            std::uint32_t instanceCount,
+            std::uint32_t firstIndex,
+            std::int32_t vertexOffset,
+            std::uint32_t firstInstance,
+            std::string& error
+        ) override;
 
         [[nodiscard]] ShaderCreateResult CreateShader(
             const ShaderDesc& desc,
@@ -137,6 +174,38 @@ namespace Katz::Render
         ) const noexcept override;
 
     private:
+        enum class RecordedCommandType : std::uint8_t
+        {
+            BindGraphicsPipeline,
+            BindVertexBuffer,
+            BindIndexBuffer,
+            Draw,
+            DrawIndexed
+        };
+
+        struct RecordedCommand final
+        {
+            RecordedCommandType type{RecordedCommandType::Draw};
+
+            GraphicsPipelineHandle pipeline{};
+            BufferHandle buffer{};
+
+            BufferHandle vertexBuffer{};
+            BufferHandle indexBuffer{};
+
+            std::uint64_t offset{0};
+            std::uint64_t vertexBufferOffset{0};
+            std::uint64_t indexBufferOffset{0};
+            IndexType indexType{IndexType::UInt16};
+
+            std::uint32_t elementCount{0};
+            std::uint32_t instanceCount{0};
+            std::uint32_t firstElement{0};
+            std::uint32_t firstInstance{0};
+
+            std::int32_t vertexOffset{0};
+        };
+
         struct GraphicsPipelineSlot final
         {
             std::uint32_t generation{1};
@@ -181,6 +250,13 @@ namespace Katz::Render
             bool active{false};
             SamplerDesc desc{};
         };
+
+        bool RecordCommand(
+            const RecordedCommand& command,
+            std::string& error
+        );
+
+        void ResetCommandState() noexcept;
 
         [[nodiscard]] static std::uint32_t NextGeneration(
             std::uint32_t generation
@@ -237,5 +313,20 @@ namespace Katz::Render
         bool m_frameActive{false};
 
         std::uint64_t m_frameIndex{0};
+
+        // Current frame recording state.
+        GraphicsPipelineHandle m_boundGraphicsPipeline{};
+        BufferHandle m_boundVertexBuffer{};
+        std::uint64_t m_boundVertexBufferOffset{0};
+
+        BufferHandle m_boundIndexBuffer{};
+        std::uint64_t m_boundIndexBufferOffset{0};
+        IndexType m_boundIndexType{IndexType::UInt16};
+
+        std::vector<RecordedCommand> m_recordingCommands;
+        std::vector<RecordedCommand> m_lastSubmittedCommands;
+
+        RenderFrameStats m_recordingStats{};
+        RenderFrameStats m_lastFrameStats{};
     };
 }

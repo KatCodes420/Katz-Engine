@@ -10,6 +10,20 @@ namespace Katz::Render
 {
     namespace
     {
+        std::uint64_t GetIndexTypeSize(IndexType type) noexcept
+        {
+            switch (type)
+            {
+                case IndexType::UInt16:
+                    return 2U;
+
+                case IndexType::UInt32:
+                    return 4U;
+            }
+
+            return 0U;
+        }
+
         bool IsValidPrimitiveTopology(
             PrimitiveTopology topology
         ) noexcept
@@ -141,6 +155,13 @@ namespace Katz::Render
         m_desc = desc;
         m_frameIndex = 0U;
         m_frameActive = false;
+
+        m_recordingCommands.clear();
+        m_lastSubmittedCommands.clear();
+        m_recordingStats = {};
+        m_lastFrameStats = {};
+        ResetCommandState();
+
         m_initialized = true;
 
         return true;
@@ -215,6 +236,14 @@ namespace Katz::Render
             }
         }
 
+        m_recordingCommands.clear();
+        m_lastSubmittedCommands.clear();
+
+        m_recordingStats = {};
+        m_lastFrameStats = {};
+
+        ResetCommandState();
+
         m_initialized = false;
         m_frameIndex = 0U;
     }
@@ -245,6 +274,10 @@ namespace Katz::Render
             return false;
         }
 
+        m_recordingCommands.clear();
+        m_recordingStats = {};
+        ResetCommandState();
+
         m_frameActive = true;
         ++m_frameIndex;
 
@@ -267,7 +300,12 @@ namespace Katz::Render
             return false;
         }
 
+        m_lastSubmittedCommands = std::move(m_recordingCommands);
+        m_lastFrameStats = m_recordingStats;
+
+        m_recordingCommands.clear();
         m_frameActive = false;
+        ResetCommandState();
 
         return true;
     }
@@ -275,6 +313,463 @@ namespace Katz::Render
     std::uint64_t NullRenderDevice::FrameIndex() const noexcept
     {
         return m_frameIndex;
+    }
+
+
+    RenderFrameStats NullRenderDevice::GetLastFrameStats() const noexcept
+    {
+        return m_lastFrameStats;
+    }
+
+    void NullRenderDevice::ResetCommandState() noexcept
+    {
+        m_boundGraphicsPipeline = {};
+
+        m_boundVertexBuffer = {};
+        m_boundVertexBufferOffset = 0U;
+
+        m_boundIndexBuffer = {};
+        m_boundIndexBufferOffset = 0U;
+        m_boundIndexType = IndexType::UInt16;
+    }
+
+    bool NullRenderDevice::RecordCommand(
+        const RecordedCommand& command,
+        std::string& error
+    )
+    {
+        error.clear();
+
+        if (!m_initialized)
+        {
+            error = "Render device is not initialized.";
+            return false;
+        }
+
+        if (!m_frameActive)
+        {
+            error = "Commands can only be recorded inside an active frame.";
+            return false;
+        }
+
+        if (m_recordingStats.commandCount ==
+            std::numeric_limits<std::uint64_t>::max())
+        {
+            error = "Render command counter exhausted.";
+            return false;
+        }
+
+        try
+        {
+            m_recordingCommands.push_back(command);
+            ++m_recordingStats.commandCount;
+            return true;
+        }
+        catch (const std::exception& exception)
+        {
+            error = std::string("Command recording failed: ") +
+                exception.what();
+            return false;
+        }
+    }
+
+    bool NullRenderDevice::BindGraphicsPipeline(
+        GraphicsPipelineHandle handle,
+        std::string& error
+    )
+    {
+        error.clear();
+
+        if (!m_initialized)
+        {
+            error = "Render device is not initialized.";
+            return false;
+        }
+
+        if (!m_frameActive)
+        {
+            error = "Pipeline binding requires an active render frame.";
+            return false;
+        }
+
+        if (!IsGraphicsPipelineHandleValid(handle))
+        {
+            error = "Invalid or stale graphics pipeline handle.";
+            return false;
+        }
+
+        RecordedCommand command;
+        command.type = RecordedCommandType::BindGraphicsPipeline;
+        command.pipeline = handle;
+
+        if (!RecordCommand(command, error))
+        {
+            return false;
+        }
+
+        m_boundGraphicsPipeline = handle;
+        return true;
+    }
+
+    bool NullRenderDevice::BindVertexBuffer(
+        BufferHandle handle,
+        std::uint64_t offset,
+        std::string& error
+    )
+    {
+        error.clear();
+
+        if (!m_initialized)
+        {
+            error = "Render device is not initialized.";
+            return false;
+        }
+
+        if (!m_frameActive)
+        {
+            error = "Vertex buffer binding requires an active render frame.";
+            return false;
+        }
+
+        if (!IsHandleValid(handle))
+        {
+            error = "Invalid or stale vertex buffer handle.";
+            return false;
+        }
+
+        const BufferSlot& slot = m_buffers[handle.index];
+
+        if (slot.desc.usage != BufferUsage::Vertex)
+        {
+            error = "Bound buffer does not have vertex usage.";
+            return false;
+        }
+
+        if (offset >= slot.desc.sizeBytes)
+        {
+            error = "Vertex buffer offset must be inside the buffer.";
+            return false;
+        }
+
+        RecordedCommand command;
+        command.type = RecordedCommandType::BindVertexBuffer;
+        command.buffer = handle;
+        command.offset = offset;
+
+        if (!RecordCommand(command, error))
+        {
+            return false;
+        }
+
+        m_boundVertexBuffer = handle;
+        m_boundVertexBufferOffset = offset;
+
+        return true;
+    }
+
+    bool NullRenderDevice::BindIndexBuffer(
+        BufferHandle handle,
+        std::uint64_t offset,
+        IndexType indexType,
+        std::string& error
+    )
+    {
+        error.clear();
+
+        if (!m_initialized)
+        {
+            error = "Render device is not initialized.";
+            return false;
+        }
+
+        if (!m_frameActive)
+        {
+            error = "Index buffer binding requires an active render frame.";
+            return false;
+        }
+
+        if (!IsHandleValid(handle))
+        {
+            error = "Invalid or stale index buffer handle.";
+            return false;
+        }
+
+        const std::uint64_t indexSize = GetIndexTypeSize(indexType);
+
+        if (indexSize == 0U)
+        {
+            error = "Unsupported index type.";
+            return false;
+        }
+
+        const BufferSlot& slot = m_buffers[handle.index];
+
+        if (slot.desc.usage != BufferUsage::Index)
+        {
+            error = "Bound buffer does not have index usage.";
+            return false;
+        }
+
+        if (offset >= slot.desc.sizeBytes)
+        {
+            error = "Index buffer offset must be inside the buffer.";
+            return false;
+        }
+
+        if (offset % indexSize != 0U)
+        {
+            error = "Index buffer offset is not aligned to the index type.";
+            return false;
+        }
+
+        RecordedCommand command;
+        command.type = RecordedCommandType::BindIndexBuffer;
+        command.buffer = handle;
+        command.offset = offset;
+        command.indexType = indexType;
+
+        if (!RecordCommand(command, error))
+        {
+            return false;
+        }
+
+        m_boundIndexBuffer = handle;
+        m_boundIndexBufferOffset = offset;
+        m_boundIndexType = indexType;
+
+        return true;
+    }
+
+    bool NullRenderDevice::Draw(
+        std::uint32_t vertexCount,
+        std::uint32_t instanceCount,
+        std::uint32_t firstVertex,
+        std::uint32_t firstInstance,
+        std::string& error
+    )
+    {
+        error.clear();
+
+        if (!m_initialized)
+        {
+            error = "Render device is not initialized.";
+            return false;
+        }
+
+        if (!m_frameActive)
+        {
+            error = "Draw requires an active render frame.";
+            return false;
+        }
+
+        if (vertexCount == 0U || instanceCount == 0U)
+        {
+            error = "Draw vertex and instance counts must be greater than zero.";
+            return false;
+        }
+
+        if (!IsGraphicsPipelineHandleValid(m_boundGraphicsPipeline))
+        {
+            error = "Draw requires a valid bound graphics pipeline.";
+            return false;
+        }
+
+        if (!IsHandleValid(m_boundVertexBuffer))
+        {
+            error = "Draw requires a valid bound vertex buffer.";
+            return false;
+        }
+
+        const BufferSlot& vertexSlot =
+            m_buffers[m_boundVertexBuffer.index];
+
+        if (vertexSlot.desc.usage != BufferUsage::Vertex ||
+            m_boundVertexBufferOffset >= vertexSlot.desc.sizeBytes)
+        {
+            error = "Bound vertex buffer state is invalid.";
+            return false;
+        }
+
+        constexpr std::uint32_t maxValue =
+            std::numeric_limits<std::uint32_t>::max();
+
+        if (firstVertex > maxValue - vertexCount ||
+            firstInstance > maxValue - instanceCount)
+        {
+            error = "Draw range exceeds the supported integer range.";
+            return false;
+        }
+
+        if (m_recordingStats.drawCallCount ==
+            std::numeric_limits<std::uint64_t>::max())
+        {
+            error = "Draw call counter exhausted.";
+            return false;
+        }
+
+        RecordedCommand command;
+        command.type = RecordedCommandType::Draw;
+        command.pipeline = m_boundGraphicsPipeline;
+        command.vertexBuffer = m_boundVertexBuffer;
+        command.vertexBufferOffset = m_boundVertexBufferOffset;
+        command.elementCount = vertexCount;
+        command.instanceCount = instanceCount;
+        command.firstElement = firstVertex;
+        command.firstInstance = firstInstance;
+
+        if (!RecordCommand(command, error))
+        {
+            return false;
+        }
+
+        ++m_recordingStats.drawCallCount;
+        return true;
+    }
+
+    bool NullRenderDevice::DrawIndexed(
+        std::uint32_t indexCount,
+        std::uint32_t instanceCount,
+        std::uint32_t firstIndex,
+        std::int32_t vertexOffset,
+        std::uint32_t firstInstance,
+        std::string& error
+    )
+    {
+        error.clear();
+
+        if (!m_initialized)
+        {
+            error = "Render device is not initialized.";
+            return false;
+        }
+
+        if (!m_frameActive)
+        {
+            error = "Indexed draw requires an active render frame.";
+            return false;
+        }
+
+        if (indexCount == 0U || instanceCount == 0U)
+        {
+            error = "Indexed draw index and instance counts must be greater than zero.";
+            return false;
+        }
+
+        if (!IsGraphicsPipelineHandleValid(m_boundGraphicsPipeline))
+        {
+            error = "Indexed draw requires a valid bound graphics pipeline.";
+            return false;
+        }
+
+        if (!IsHandleValid(m_boundVertexBuffer))
+        {
+            error = "Indexed draw requires a valid bound vertex buffer.";
+            return false;
+        }
+
+        if (!IsHandleValid(m_boundIndexBuffer))
+        {
+            error = "Indexed draw requires a valid bound index buffer.";
+            return false;
+        }
+
+        const BufferSlot& vertexSlot =
+            m_buffers[m_boundVertexBuffer.index];
+
+        const BufferSlot& indexSlot =
+            m_buffers[m_boundIndexBuffer.index];
+
+        if (vertexSlot.desc.usage != BufferUsage::Vertex ||
+            m_boundVertexBufferOffset >= vertexSlot.desc.sizeBytes)
+        {
+            error = "Bound vertex buffer state is invalid.";
+            return false;
+        }
+
+        if (indexSlot.desc.usage != BufferUsage::Index)
+        {
+            error = "Bound index buffer state is invalid.";
+            return false;
+        }
+
+        const std::uint64_t indexSize =
+            GetIndexTypeSize(m_boundIndexType);
+
+        if (indexSize == 0U ||
+            m_boundIndexBufferOffset % indexSize != 0U)
+        {
+            error = "Bound index type or offset is invalid.";
+            return false;
+        }
+
+        const std::uint64_t availableBytes =
+            indexSlot.desc.sizeBytes - m_boundIndexBufferOffset;
+
+        if (firstIndex > availableBytes / indexSize)
+        {
+            error = "Indexed draw start exceeds index buffer capacity.";
+            return false;
+        }
+
+        const std::uint64_t firstIndexBytes =
+            static_cast<std::uint64_t>(firstIndex) * indexSize;
+
+        const std::uint64_t remainingBytes =
+            availableBytes - firstIndexBytes;
+
+        if (indexCount > remainingBytes / indexSize)
+        {
+            error = "Indexed draw exceeds index buffer capacity.";
+            return false;
+        }
+
+        constexpr std::uint32_t maxValue =
+            std::numeric_limits<std::uint32_t>::max();
+
+        if (firstInstance > maxValue - instanceCount ||
+            firstIndex > maxValue - indexCount)
+        {
+            error = "Indexed draw range exceeds the supported integer range.";
+            return false;
+        }
+
+        if (m_recordingStats.indexedDrawCallCount ==
+            std::numeric_limits<std::uint64_t>::max())
+        {
+            error = "Indexed draw call counter exhausted.";
+            return false;
+        }
+
+        if (m_recordingStats.drawCallCount ==
+            std::numeric_limits<std::uint64_t>::max())
+        {
+            error = "Draw call counter exhausted.";
+            return false;
+        }
+
+        RecordedCommand command;
+        command.type = RecordedCommandType::DrawIndexed;
+        command.pipeline = m_boundGraphicsPipeline;
+        command.vertexBuffer = m_boundVertexBuffer;
+        command.indexBuffer = m_boundIndexBuffer;
+        command.vertexBufferOffset = m_boundVertexBufferOffset;
+        command.indexBufferOffset = m_boundIndexBufferOffset;
+        command.indexType = m_boundIndexType;
+        command.elementCount = indexCount;
+        command.instanceCount = instanceCount;
+        command.firstElement = firstIndex;
+        command.firstInstance = firstInstance;
+        command.vertexOffset = vertexOffset;
+
+        if (!RecordCommand(command, error))
+        {
+            return false;
+        }
+
+        ++m_recordingStats.drawCallCount;
+        ++m_recordingStats.indexedDrawCallCount;
+
+        return true;
     }
 
     bool NullRenderDevice::IsGraphicsPipelineHandleValid(
