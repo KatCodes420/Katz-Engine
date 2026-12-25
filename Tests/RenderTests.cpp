@@ -140,7 +140,7 @@ int main()
     ))
         return EXIT_FAILURE;
 
-    std::array<std::byte, 9> oversizedInitialData{};
+    std::array<std::byte, 129> oversizedInitialData{};
 
     if (!Check(
         !device.CreateBuffer(bufferDesc, oversizedInitialData).Succeeded(),
