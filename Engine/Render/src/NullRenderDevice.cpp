@@ -10,6 +10,23 @@ namespace Katz::Render
 {
     namespace
     {
+        bool IsValidPrimitiveTopology(
+            PrimitiveTopology topology
+        ) noexcept
+        {
+            switch (topology)
+            {
+                case PrimitiveTopology::PointList:
+                case PrimitiveTopology::LineList:
+                case PrimitiveTopology::LineStrip:
+                case PrimitiveTopology::TriangleList:
+                case PrimitiveTopology::TriangleStrip:
+                    return true;
+            }
+
+            return false;
+        }
+
         bool IsValidShaderStage(ShaderStage stage) noexcept
         {
             switch (stage)
@@ -175,6 +192,18 @@ namespace Katz::Render
         }
 
         for (std::size_t index = 0;
+             index < m_graphicsPipelines.size();
+             ++index)
+        {
+            if (m_graphicsPipelines[index].active)
+            {
+                ReleaseGraphicsPipelineSlot(
+                    static_cast<std::uint32_t>(index)
+                );
+            }
+        }
+
+        for (std::size_t index = 0;
              index < m_shaders.size();
              ++index)
         {
@@ -246,6 +275,23 @@ namespace Katz::Render
     std::uint64_t NullRenderDevice::FrameIndex() const noexcept
     {
         return m_frameIndex;
+    }
+
+    bool NullRenderDevice::IsGraphicsPipelineHandleValid(
+        GraphicsPipelineHandle handle
+    ) const noexcept
+    {
+        if (!handle.IsValid() ||
+            handle.index >= m_graphicsPipelines.size())
+        {
+            return false;
+        }
+
+        const GraphicsPipelineSlot& slot =
+            m_graphicsPipelines[handle.index];
+
+        return slot.active &&
+               slot.generation == handle.generation;
     }
 
     bool NullRenderDevice::IsShaderHandleValid(
@@ -500,6 +546,203 @@ namespace Katz::Render
     }
 
 
+
+
+    GraphicsPipelineCreateResult
+    NullRenderDevice::CreateGraphicsPipeline(
+        const GraphicsPipelineDesc& desc
+    )
+    {
+        if (!m_initialized)
+        {
+            return {{}, "Render device is not initialized."};
+        }
+
+        if (!IsValidPrimitiveTopology(desc.topology))
+        {
+            return {{}, "Unsupported graphics pipeline topology."};
+        }
+
+        if (!IsShaderHandleValid(desc.vertexShader))
+        {
+            return {{}, "Invalid or stale vertex shader handle."};
+        }
+
+        if (!IsShaderHandleValid(desc.fragmentShader))
+        {
+            return {{}, "Invalid or stale fragment shader handle."};
+        }
+
+        const ShaderSlot& vertexShader =
+            m_shaders[desc.vertexShader.index];
+
+        const ShaderSlot& fragmentShader =
+            m_shaders[desc.fragmentShader.index];
+
+        if (vertexShader.desc.stage != ShaderStage::Vertex)
+        {
+            return {
+                {},
+                "Graphics pipeline vertex shader must use the vertex stage."
+            };
+        }
+
+        if (fragmentShader.desc.stage != ShaderStage::Fragment)
+        {
+            return {
+                {},
+                "Graphics pipeline fragment shader must use the fragment stage."
+            };
+        }
+
+        try
+        {
+            // Copy shader inputs before allocating a pipeline slot.
+            GraphicsPipelineDesc storedDescription = desc;
+            ShaderDesc storedVertexDescription = vertexShader.desc;
+            ShaderDesc storedFragmentDescription = fragmentShader.desc;
+
+            std::vector<std::byte> storedVertexBytecode =
+                vertexShader.bytecode;
+
+            std::vector<std::byte> storedFragmentBytecode =
+                fragmentShader.bytecode;
+
+            std::uint32_t index =
+                GraphicsPipelineHandle::InvalidIndex;
+
+            if (!m_freeGraphicsPipelineSlots.empty())
+            {
+                index = m_freeGraphicsPipelineSlots.back();
+                m_freeGraphicsPipelineSlots.pop_back();
+            }
+            else
+            {
+                if (m_desc.maximumGraphicsPipelineCount != 0U &&
+                    m_graphicsPipelines.size() >=
+                        static_cast<std::size_t>(
+                            m_desc.maximumGraphicsPipelineCount
+                        ))
+                {
+                    return {
+                        {},
+                        "Configured graphics pipeline capacity exhausted."
+                    };
+                }
+
+                if (m_graphicsPipelines.size() >=
+                    static_cast<std::size_t>(
+                        GraphicsPipelineHandle::InvalidIndex
+                    ))
+                {
+                    return {
+                        {},
+                        "Graphics pipeline handle capacity exhausted."
+                    };
+                }
+
+                index = static_cast<std::uint32_t>(
+                    m_graphicsPipelines.size()
+                );
+
+                m_graphicsPipelines.emplace_back();
+            }
+
+            GraphicsPipelineSlot& slot =
+                m_graphicsPipelines[index];
+
+            slot.desc = std::move(storedDescription);
+            slot.vertexShaderDesc =
+                std::move(storedVertexDescription);
+            slot.fragmentShaderDesc =
+                std::move(storedFragmentDescription);
+            slot.vertexBytecode = std::move(storedVertexBytecode);
+            slot.fragmentBytecode = std::move(storedFragmentBytecode);
+            slot.active = true;
+
+            return {
+                GraphicsPipelineHandle{index, slot.generation},
+                {}
+            };
+        }
+        catch (const std::exception& exception)
+        {
+            return {
+                {},
+                std::string("Graphics pipeline creation failed: ") +
+                    exception.what()
+            };
+        }
+    }
+
+    void NullRenderDevice::ReleaseGraphicsPipelineSlot(
+        std::uint32_t index
+    )
+    {
+        GraphicsPipelineSlot& slot = m_graphicsPipelines[index];
+
+        if (!slot.active)
+        {
+            return;
+        }
+
+        slot.active = false;
+        slot.desc = {};
+        slot.vertexShaderDesc = {};
+        slot.fragmentShaderDesc = {};
+        slot.vertexBytecode.clear();
+        slot.fragmentBytecode.clear();
+
+        slot.generation = NextGeneration(slot.generation);
+
+        m_freeGraphicsPipelineSlots.push_back(index);
+    }
+
+    bool NullRenderDevice::DestroyGraphicsPipeline(
+        GraphicsPipelineHandle handle,
+        std::string& error
+    )
+    {
+        error.clear();
+
+        if (!m_initialized)
+        {
+            error = "Render device is not initialized.";
+            return false;
+        }
+
+        if (!IsGraphicsPipelineHandleValid(handle))
+        {
+            error = "Invalid or stale graphics pipeline handle.";
+            return false;
+        }
+
+        ReleaseGraphicsPipelineSlot(handle.index);
+
+        return true;
+    }
+
+    bool NullRenderDevice::IsGraphicsPipelineValid(
+        GraphicsPipelineHandle handle
+    ) const noexcept
+    {
+        return m_initialized &&
+               IsGraphicsPipelineHandleValid(handle);
+    }
+
+    std::optional<GraphicsPipelineDesc>
+    NullRenderDevice::GetGraphicsPipelineDesc(
+        GraphicsPipelineHandle handle
+    ) const noexcept
+    {
+        if (!m_initialized ||
+            !IsGraphicsPipelineHandleValid(handle))
+        {
+            return std::nullopt;
+        }
+
+        return m_graphicsPipelines[handle.index].desc;
+    }
 
     ShaderCreateResult NullRenderDevice::CreateShader(
         const ShaderDesc& desc,

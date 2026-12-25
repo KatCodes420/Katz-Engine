@@ -43,6 +43,15 @@ namespace Katz::Render
         ClampToBorder
     };
 
+    enum class PrimitiveTopology : std::uint8_t
+    {
+        PointList,
+        LineList,
+        LineStrip,
+        TriangleList,
+        TriangleStrip
+    };
+
     enum class ShaderStage : std::uint8_t
     {
         Vertex,
@@ -132,6 +141,25 @@ namespace Katz::Render
         ) = default;
     };
 
+    struct GraphicsPipelineHandle final
+    {
+        static constexpr std::uint32_t InvalidIndex =
+            std::numeric_limits<std::uint32_t>::max();
+
+        std::uint32_t index{InvalidIndex};
+        std::uint32_t generation{0};
+
+        [[nodiscard]] bool IsValid() const noexcept
+        {
+            return index != InvalidIndex && generation != 0U;
+        }
+
+        friend bool operator==(
+            const GraphicsPipelineHandle&,
+            const GraphicsPipelineHandle&
+        ) = default;
+    };
+
     struct BufferDesc final
     {
         std::uint64_t sizeBytes{0};
@@ -161,6 +189,13 @@ namespace Katz::Render
         std::string entryPoint{"main"};
     };
 
+    struct GraphicsPipelineDesc final
+    {
+        ShaderHandle vertexShader{};
+        ShaderHandle fragmentShader{};
+        PrimitiveTopology topology{PrimitiveTopology::TriangleList};
+    };
+
     struct RenderDeviceDesc final
     {
         std::string applicationName{"Katz Engine"};
@@ -188,6 +223,9 @@ namespace Katz::Render
 
         // Zero means no additional device-level shader count limit.
         std::uint32_t maximumShaderCount{1024U};
+
+        // Zero means no additional device-level graphics pipeline limit.
+        std::uint32_t maximumGraphicsPipelineCount{1024U};
     };
 
     struct BufferCreateResult final
@@ -227,6 +265,18 @@ namespace Katz::Render
     struct ShaderCreateResult final
     {
         ShaderHandle handle{};
+        std::string error;
+
+        [[nodiscard]] bool Succeeded() const noexcept
+        {
+            return handle.IsValid();
+        }
+    };
+
+
+    struct GraphicsPipelineCreateResult final
+    {
+        GraphicsPipelineHandle handle{};
         std::string error;
 
         [[nodiscard]] bool Succeeded() const noexcept

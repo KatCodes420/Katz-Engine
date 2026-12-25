@@ -36,6 +36,8 @@ int main()
     using Katz::Render::ShaderBinaryFormat;
     using Katz::Render::ShaderDesc;
     using Katz::Render::ShaderStage;
+    using Katz::Render::GraphicsPipelineDesc;
+    using Katz::Render::PrimitiveTopology;
 
     NullRenderDevice device;
 
@@ -80,6 +82,8 @@ int main()
     shaderDesc.binaryFormat = ShaderBinaryFormat::SPIRV;
     shaderDesc.entryPoint = "main";
 
+    GraphicsPipelineDesc pipelineDesc;
+
     std::array<std::byte, 16> shaderBytecode{
         std::byte{0x03}, std::byte{0x02},
         std::byte{0x23}, std::byte{0x07},
@@ -110,6 +114,12 @@ int main()
         return EXIT_FAILURE;
 
     if (!Check(
+        !device.CreateGraphicsPipeline(pipelineDesc).Succeeded(),
+        "Graphics pipeline creation before initialization must fail."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
         !device.BeginFrame(error),
         "Frame creation before initialization must fail."
     ))
@@ -123,7 +133,8 @@ int main()
     deviceDesc.maximumTextureDimension2D = 64U;
     deviceDesc.maximumSamplerCount = 2U;
     deviceDesc.maximumShaderBytes = 64U;
-    deviceDesc.maximumShaderCount = 2U;
+    deviceDesc.maximumShaderCount = 3U;
+    deviceDesc.maximumGraphicsPipelineCount = 2U;
 
     if (!Check(
         device.Initialize(deviceDesc, error),
@@ -643,6 +654,15 @@ int main()
     ))
         return EXIT_FAILURE;
 
+    const auto vertexPipelineShader =
+        device.CreateShader(shaderDesc, shaderBytecode);
+
+    if (!Check(
+        vertexPipelineShader.Succeeded(),
+        "A third shader within the configured limit should succeed."
+    ))
+        return EXIT_FAILURE;
+
     if (!Check(
         !device.CreateShader(shaderDesc, shaderBytecode).Succeeded(),
         "Shader creation beyond the device count limit must fail."
@@ -704,6 +724,165 @@ int main()
     ))
         return EXIT_FAILURE;
 
+
+    // Graphics pipeline validation and resource lifetime.
+    pipelineDesc.vertexShader = vertexPipelineShader.handle;
+    pipelineDesc.fragmentShader = secondShader.handle;
+    pipelineDesc.topology = PrimitiveTopology::TriangleList;
+
+    GraphicsPipelineDesc invalidVertexPipeline = pipelineDesc;
+    invalidVertexPipeline.vertexShader = secondShader.handle;
+    invalidVertexPipeline.fragmentShader = vertexPipelineShader.handle;
+
+    if (!Check(
+        !device.CreateGraphicsPipeline(invalidVertexPipeline).Succeeded(),
+        "A fragment shader cannot be used as the vertex shader."
+    ))
+        return EXIT_FAILURE;
+
+    GraphicsPipelineDesc invalidFragmentPipeline = pipelineDesc;
+    invalidFragmentPipeline.fragmentShader = reusedShader.handle;
+
+    if (!Check(
+        !device.CreateGraphicsPipeline(invalidFragmentPipeline).Succeeded(),
+        "A compute shader cannot be used as the fragment shader."
+    ))
+        return EXIT_FAILURE;
+
+    GraphicsPipelineDesc invalidTopologyPipeline = pipelineDesc;
+    invalidTopologyPipeline.topology =
+        static_cast<PrimitiveTopology>(255U);
+
+    if (!Check(
+        !device.CreateGraphicsPipeline(invalidTopologyPipeline).Succeeded(),
+        "Unsupported primitive topologies must be rejected."
+    ))
+        return EXIT_FAILURE;
+
+    GraphicsPipelineDesc invalidHandlePipeline = pipelineDesc;
+    invalidHandlePipeline.vertexShader = {};
+
+    if (!Check(
+        !device.CreateGraphicsPipeline(invalidHandlePipeline).Succeeded(),
+        "Invalid shader handles must be rejected."
+    ))
+        return EXIT_FAILURE;
+
+    const auto createdPipeline =
+        device.CreateGraphicsPipeline(pipelineDesc);
+
+    if (!Check(
+        createdPipeline.Succeeded(),
+        "Valid graphics pipeline creation should succeed."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        device.IsGraphicsPipelineValid(createdPipeline.handle),
+        "New graphics pipeline handle should be valid."
+    ))
+        return EXIT_FAILURE;
+
+    const auto storedPipelineDescription =
+        device.GetGraphicsPipelineDesc(createdPipeline.handle);
+
+    if (!Check(
+        storedPipelineDescription.has_value() &&
+        storedPipelineDescription->vertexShader ==
+            vertexPipelineShader.handle &&
+        storedPipelineDescription->fragmentShader ==
+            secondShader.handle &&
+        storedPipelineDescription->topology ==
+            PrimitiveTopology::TriangleList,
+        "Graphics pipeline description should be preserved."
+    ))
+        return EXIT_FAILURE;
+
+    GraphicsPipelineDesc secondPipelineDesc = pipelineDesc;
+    secondPipelineDesc.topology = PrimitiveTopology::LineList;
+
+    const auto secondPipeline =
+        device.CreateGraphicsPipeline(secondPipelineDesc);
+
+    if (!Check(
+        secondPipeline.Succeeded(),
+        "A second graphics pipeline within the device limit should succeed."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !device.CreateGraphicsPipeline(pipelineDesc).Succeeded(),
+        "Graphics pipeline creation beyond the device limit must fail."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        device.DestroyGraphicsPipeline(createdPipeline.handle, error),
+        "Destroying a valid graphics pipeline should succeed."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !device.IsGraphicsPipelineValid(createdPipeline.handle),
+        "Destroyed graphics pipeline handle must become invalid."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !device.DestroyGraphicsPipeline(createdPipeline.handle, error),
+        "Destroying a stale graphics pipeline handle must fail."
+    ))
+        return EXIT_FAILURE;
+
+    const auto reusedPipeline =
+        device.CreateGraphicsPipeline(pipelineDesc);
+
+    if (!Check(
+        reusedPipeline.Succeeded(),
+        "Graphics pipeline slot should be reusable."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        reusedPipeline.handle.index == createdPipeline.handle.index &&
+        reusedPipeline.handle.generation !=
+            createdPipeline.handle.generation,
+        "Reused pipeline slots must have a different generation."
+    ))
+        return EXIT_FAILURE;
+
+    // Pipeline-owned shader snapshots must survive source destruction.
+    if (!Check(
+        device.DestroyShader(vertexPipelineShader.handle, error),
+        "Destroying the pipeline's source vertex shader should succeed."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        device.DestroyShader(secondShader.handle, error),
+        "Destroying the pipeline's source fragment shader should succeed."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        device.DestroyShader(reusedShader.handle, error),
+        "Destroying the source compute shader should succeed."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        device.IsGraphicsPipelineValid(reusedPipeline.handle) &&
+        device.IsGraphicsPipelineValid(secondPipeline.handle),
+        "Pipelines must remain valid after source shader destruction."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        device.GetGraphicsPipelineDesc(reusedPipeline.handle).has_value(),
+        "Pipeline description must remain accessible after shader destruction."
+    ))
+        return EXIT_FAILURE;
+
     // Shutdown invalidates outstanding handles.
     device.Shutdown();
 
@@ -740,6 +919,13 @@ int main()
         return EXIT_FAILURE;
 
     if (!Check(
+        !device.IsGraphicsPipelineValid(reusedPipeline.handle) &&
+        !device.IsGraphicsPipelineValid(secondPipeline.handle),
+        "Shutdown must invalidate outstanding graphics pipeline handles."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
         !device.CreateTexture(textureDesc).Succeeded(),
         "Texture creation after shutdown must fail."
     ))
@@ -754,6 +940,12 @@ int main()
     if (!Check(
         !device.CreateShader(shaderDesc, shaderBytecode).Succeeded(),
         "Shader creation after shutdown must fail."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !device.CreateGraphicsPipeline(pipelineDesc).Succeeded(),
+        "Graphics pipeline creation after shutdown must fail."
     ))
         return EXIT_FAILURE;
 
@@ -780,7 +972,10 @@ int main()
         !device.IsSamplerValid(reusedSampler.handle) &&
         !device.IsShaderValid(createdShader.handle) &&
         !device.IsShaderValid(secondShader.handle) &&
-        !device.IsShaderValid(reusedShader.handle),
+        !device.IsShaderValid(reusedShader.handle) &&
+        !device.IsGraphicsPipelineValid(createdPipeline.handle) &&
+        !device.IsGraphicsPipelineValid(secondPipeline.handle) &&
+        !device.IsGraphicsPipelineValid(reusedPipeline.handle),
         "Handles from previous device sessions must remain invalid."
     ))
         return EXIT_FAILURE;
@@ -812,6 +1007,41 @@ int main()
         shaderAfterRestart.Succeeded() &&
         shaderAfterRestart.handle != reusedShader.handle,
         "New device session should generate fresh shader handles."
+    ))
+        return EXIT_FAILURE;
+
+    ShaderDesc fragmentAfterRestartDesc;
+    fragmentAfterRestartDesc.stage = ShaderStage::Fragment;
+    fragmentAfterRestartDesc.binaryFormat = ShaderBinaryFormat::DXIL;
+    fragmentAfterRestartDesc.entryPoint = "PSMain";
+
+    const auto fragmentAfterRestart =
+        device.CreateShader(
+            fragmentAfterRestartDesc,
+            shaderBytecode
+        );
+
+    if (!Check(
+        shaderAfterRestart.Succeeded() &&
+        fragmentAfterRestart.Succeeded(),
+        "Fresh pipeline shaders should be created after restart."
+    ))
+        return EXIT_FAILURE;
+
+    GraphicsPipelineDesc pipelineAfterRestartDesc;
+    pipelineAfterRestartDesc.vertexShader = shaderAfterRestart.handle;
+    pipelineAfterRestartDesc.fragmentShader =
+        fragmentAfterRestart.handle;
+    pipelineAfterRestartDesc.topology = PrimitiveTopology::TriangleList;
+
+    const auto pipelineAfterRestart =
+        device.CreateGraphicsPipeline(pipelineAfterRestartDesc);
+
+    if (!Check(
+        pipelineAfterRestart.Succeeded() &&
+        pipelineAfterRestart.handle != reusedPipeline.handle &&
+        pipelineAfterRestart.handle != secondPipeline.handle,
+        "New device session should generate fresh pipeline handles."
     ))
         return EXIT_FAILURE;
 

@@ -33,6 +33,25 @@ namespace Katz::Render
 
         [[nodiscard]] std::uint64_t FrameIndex() const noexcept override;
 
+        [[nodiscard]] GraphicsPipelineCreateResult
+        CreateGraphicsPipeline(
+            const GraphicsPipelineDesc& desc
+        ) override;
+
+        bool DestroyGraphicsPipeline(
+            GraphicsPipelineHandle handle,
+            std::string& error
+        ) override;
+
+        [[nodiscard]] bool IsGraphicsPipelineValid(
+            GraphicsPipelineHandle handle
+        ) const noexcept override;
+
+        [[nodiscard]] std::optional<GraphicsPipelineDesc>
+        GetGraphicsPipelineDesc(
+            GraphicsPipelineHandle handle
+        ) const noexcept override;
+
         [[nodiscard]] ShaderCreateResult CreateShader(
             const ShaderDesc& desc,
             std::span<const std::byte> bytecode
@@ -118,6 +137,20 @@ namespace Katz::Render
         ) const noexcept override;
 
     private:
+        struct GraphicsPipelineSlot final
+        {
+            std::uint32_t generation{1};
+            bool active{false};
+            GraphicsPipelineDesc desc{};
+
+            // A pipeline owns snapshots of its shader inputs.
+            ShaderDesc vertexShaderDesc{};
+            ShaderDesc fragmentShaderDesc{};
+
+            std::vector<std::byte> vertexBytecode;
+            std::vector<std::byte> fragmentBytecode;
+        };
+
         struct ShaderSlot final
         {
             std::uint32_t generation{1};
@@ -153,6 +186,12 @@ namespace Katz::Render
             std::uint32_t generation
         ) noexcept;
 
+        void ReleaseGraphicsPipelineSlot(std::uint32_t index);
+
+        [[nodiscard]] bool IsGraphicsPipelineHandleValid(
+            GraphicsPipelineHandle handle
+        ) const noexcept;
+
         void ReleaseShaderSlot(std::uint32_t index);
 
         [[nodiscard]] bool IsShaderHandleValid(
@@ -176,6 +215,9 @@ namespace Katz::Render
         ) const noexcept;
 
         void ReleaseSamplerSlot(std::uint32_t index);
+
+        std::vector<GraphicsPipelineSlot> m_graphicsPipelines;
+        std::vector<std::uint32_t> m_freeGraphicsPipelineSlots;
 
         std::vector<ShaderSlot> m_shaders;
         std::vector<std::uint32_t> m_freeShaderSlots;

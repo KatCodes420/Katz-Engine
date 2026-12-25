@@ -30,6 +30,25 @@ namespace Katz::Render
 
         [[nodiscard]] virtual std::uint64_t FrameIndex() const noexcept = 0;
 
+        [[nodiscard]] virtual GraphicsPipelineCreateResult
+        CreateGraphicsPipeline(
+            const GraphicsPipelineDesc& desc
+        ) = 0;
+
+        virtual bool DestroyGraphicsPipeline(
+            GraphicsPipelineHandle handle,
+            std::string& error
+        ) = 0;
+
+        [[nodiscard]] virtual bool IsGraphicsPipelineValid(
+            GraphicsPipelineHandle handle
+        ) const noexcept = 0;
+
+        [[nodiscard]] virtual std::optional<GraphicsPipelineDesc>
+        GetGraphicsPipelineDesc(
+            GraphicsPipelineHandle handle
+        ) const noexcept = 0;
+
         [[nodiscard]] virtual ShaderCreateResult CreateShader(
             const ShaderDesc& desc,
             std::span<const std::byte> bytecode
