@@ -30,6 +30,30 @@ namespace Katz::Render
 
         [[nodiscard]] virtual std::uint64_t FrameIndex() const noexcept = 0;
 
+        [[nodiscard]] virtual TextureCreateResult CreateTexture(
+            const TextureDesc& desc,
+            std::span<const std::byte> initialData = {}
+        ) = 0;
+
+        virtual bool WriteTexture(
+            TextureHandle handle,
+            std::span<const std::byte> data,
+            std::string& error
+        ) = 0;
+
+        virtual bool DestroyTexture(
+            TextureHandle handle,
+            std::string& error
+        ) = 0;
+
+        [[nodiscard]] virtual bool IsTextureValid(
+            TextureHandle handle
+        ) const noexcept = 0;
+
+        [[nodiscard]] virtual std::optional<TextureDesc> GetTextureDesc(
+            TextureHandle handle
+        ) const noexcept = 0;
+
         [[nodiscard]] virtual BufferCreateResult CreateBuffer(
             const BufferDesc& desc,
             std::span<const std::byte> initialData = {}

@@ -27,6 +27,8 @@ int main()
     using Katz::Render::NullRenderDevice;
     using Katz::Render::RenderBackend;
     using Katz::Render::RenderDeviceDesc;
+    using Katz::Render::TextureDesc;
+    using Katz::Render::TextureFormat;
 
     NullRenderDevice device;
 
@@ -55,6 +57,17 @@ int main()
     ))
         return EXIT_FAILURE;
 
+    TextureDesc textureDesc;
+    textureDesc.width = 4U;
+    textureDesc.height = 4U;
+    textureDesc.format = TextureFormat::RGBA8_UNorm;
+
+    if (!Check(
+        !device.CreateTexture(textureDesc).Succeeded(),
+        "Texture creation before initialization must fail."
+    ))
+        return EXIT_FAILURE;
+
     if (!Check(
         !device.BeginFrame(error),
         "Frame creation before initialization must fail."
@@ -65,6 +78,8 @@ int main()
     RenderDeviceDesc deviceDesc;
     deviceDesc.applicationName = "Katz Engine Renderer Tests";
     deviceDesc.maximumBufferBytes = 128U;
+    deviceDesc.maximumTextureBytes = 128U;
+    deviceDesc.maximumTextureDimension2D = 64U;
 
     if (!Check(
         device.Initialize(deviceDesc, error),
@@ -225,6 +240,148 @@ int main()
     ))
         return EXIT_FAILURE;
 
+
+    // Texture description and allocation validation.
+    TextureDesc zeroWidthTexture = textureDesc;
+    zeroWidthTexture.width = 0U;
+
+    if (!Check(
+        !device.CreateTexture(zeroWidthTexture).Succeeded(),
+        "Zero-width textures must be rejected."
+    ))
+        return EXIT_FAILURE;
+
+    TextureDesc zeroHeightTexture = textureDesc;
+    zeroHeightTexture.height = 0U;
+
+    if (!Check(
+        !device.CreateTexture(zeroHeightTexture).Succeeded(),
+        "Zero-height textures must be rejected."
+    ))
+        return EXIT_FAILURE;
+
+    TextureDesc oversizedTexture = textureDesc;
+    oversizedTexture.width = 8U;
+    oversizedTexture.height = 8U;
+
+    if (!Check(
+        !device.CreateTexture(oversizedTexture).Succeeded(),
+        "Textures exceeding the device byte limit must be rejected."
+    ))
+        return EXIT_FAILURE;
+
+    TextureDesc overDimensionTexture = textureDesc;
+    overDimensionTexture.width = 65U;
+    overDimensionTexture.height = 1U;
+    overDimensionTexture.format = TextureFormat::R8_UNorm;
+
+    if (!Check(
+        !device.CreateTexture(overDimensionTexture).Succeeded(),
+        "Textures exceeding the device dimension limit must be rejected."
+    ))
+        return EXIT_FAILURE;
+
+    TextureDesc invalidFormatTexture = textureDesc;
+    invalidFormatTexture.format = static_cast<TextureFormat>(255U);
+
+    if (!Check(
+        !device.CreateTexture(invalidFormatTexture).Succeeded(),
+        "Unsupported texture formats must be rejected."
+    ))
+        return EXIT_FAILURE;
+
+    std::array<std::byte, 65> oversizedTextureData{};
+
+    if (!Check(
+        !device.CreateTexture(textureDesc, oversizedTextureData).Succeeded(),
+        "Initial texture data exceeding capacity must be rejected."
+    ))
+        return EXIT_FAILURE;
+
+    std::array<std::byte, 64> textureInitialData{};
+
+    const auto createdTexture =
+        device.CreateTexture(textureDesc, textureInitialData);
+
+    if (!Check(
+        createdTexture.Succeeded(),
+        "Valid texture creation should succeed."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        device.IsTextureValid(createdTexture.handle),
+        "New texture handle should be valid."
+    ))
+        return EXIT_FAILURE;
+
+    const auto storedTextureDescription =
+        device.GetTextureDesc(createdTexture.handle);
+
+    if (!Check(
+        storedTextureDescription.has_value() &&
+        storedTextureDescription->width == 4U &&
+        storedTextureDescription->height == 4U &&
+        storedTextureDescription->format == TextureFormat::RGBA8_UNorm,
+        "Created texture description should be preserved."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        device.WriteTexture(
+            createdTexture.handle,
+            textureInitialData,
+            error
+        ),
+        "A full-size texture update should succeed."
+    ))
+        return EXIT_FAILURE;
+
+    std::array<std::byte, 63> undersizedTextureData{};
+
+    if (!Check(
+        !device.WriteTexture(
+            createdTexture.handle,
+            undersizedTextureData,
+            error
+        ),
+        "Texture updates with an incorrect data size must fail."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        device.DestroyTexture(createdTexture.handle, error),
+        "Destroying a valid texture should succeed."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !device.IsTextureValid(createdTexture.handle),
+        "Destroyed texture handle must become invalid."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !device.DestroyTexture(createdTexture.handle, error),
+        "Destroying a stale texture handle must fail."
+    ))
+        return EXIT_FAILURE;
+
+    const auto reusedTexture = device.CreateTexture(textureDesc);
+
+    if (!Check(
+        reusedTexture.Succeeded(),
+        "Texture slots should be reusable."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        reusedTexture.handle.index == createdTexture.handle.index &&
+        reusedTexture.handle.generation != createdTexture.handle.generation,
+        "Reused texture slots must have a different generation."
+    ))
+        return EXIT_FAILURE;
+
     // Shutdown invalidates outstanding handles.
     device.Shutdown();
 
@@ -237,6 +394,18 @@ int main()
     if (!Check(
         !device.IsBufferValid(reused.handle),
         "Shutdown must invalidate outstanding buffer handles."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !device.IsTextureValid(reusedTexture.handle),
+        "Shutdown must invalidate outstanding texture handles."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !device.CreateTexture(textureDesc).Succeeded(),
+        "Texture creation after shutdown must fail."
     ))
         return EXIT_FAILURE;
 
@@ -255,7 +424,9 @@ int main()
 
     if (!Check(
         !device.IsBufferValid(created.handle) &&
-        !device.IsBufferValid(reused.handle),
+        !device.IsBufferValid(reused.handle) &&
+        !device.IsTextureValid(createdTexture.handle) &&
+        !device.IsTextureValid(reusedTexture.handle),
         "Handles from previous device sessions must remain invalid."
     ))
         return EXIT_FAILURE;
@@ -270,11 +441,21 @@ int main()
     ))
         return EXIT_FAILURE;
 
+    const auto textureAfterRestart =
+        device.CreateTexture(textureDesc);
+
+    if (!Check(
+        textureAfterRestart.Succeeded() &&
+        textureAfterRestart.handle != reusedTexture.handle,
+        "New device session should generate fresh texture handles."
+    ))
+        return EXIT_FAILURE;
+
     device.Shutdown();
 
     std::cout
         << "[PASS] Katz Engine RHI initialization, frames, buffers, "
-        << "validation and handle lifetime tests passed.\n";
+        << "textures, validation and handle lifetime tests passed.\n";
 
     return EXIT_SUCCESS;
 }

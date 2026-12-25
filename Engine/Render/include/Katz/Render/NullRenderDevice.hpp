@@ -33,6 +33,30 @@ namespace Katz::Render
 
         [[nodiscard]] std::uint64_t FrameIndex() const noexcept override;
 
+        [[nodiscard]] TextureCreateResult CreateTexture(
+            const TextureDesc& desc,
+            std::span<const std::byte> initialData = {}
+        ) override;
+
+        bool WriteTexture(
+            TextureHandle handle,
+            std::span<const std::byte> data,
+            std::string& error
+        ) override;
+
+        bool DestroyTexture(
+            TextureHandle handle,
+            std::string& error
+        ) override;
+
+        [[nodiscard]] bool IsTextureValid(
+            TextureHandle handle
+        ) const noexcept override;
+
+        [[nodiscard]] std::optional<TextureDesc> GetTextureDesc(
+            TextureHandle handle
+        ) const noexcept override;
+
         [[nodiscard]] BufferCreateResult CreateBuffer(
             const BufferDesc& desc,
             std::span<const std::byte> initialData = {}
@@ -67,6 +91,14 @@ namespace Katz::Render
             std::vector<std::byte> data;
         };
 
+        struct TextureSlot final
+        {
+            std::uint32_t generation{1};
+            bool active{false};
+            TextureDesc desc{};
+            std::vector<std::byte> data;
+        };
+
         [[nodiscard]] static std::uint32_t NextGeneration(
             std::uint32_t generation
         ) noexcept;
@@ -77,10 +109,19 @@ namespace Katz::Render
             BufferHandle handle
         ) const noexcept;
 
+        [[nodiscard]] bool IsTextureHandleValid(
+            TextureHandle handle
+        ) const noexcept;
+
+        void ReleaseTextureSlot(std::uint32_t index);
+
         RenderDeviceDesc m_desc{};
 
         std::vector<BufferSlot> m_buffers;
         std::vector<std::uint32_t> m_freeSlots;
+
+        std::vector<TextureSlot> m_textures;
+        std::vector<std::uint32_t> m_freeTextureSlots;
 
         bool m_initialized{false};
         bool m_frameActive{false};

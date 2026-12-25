@@ -8,6 +8,26 @@
 
 namespace Katz::Render
 {
+    namespace
+    {
+        std::uint32_t GetBytesPerPixel(TextureFormat format) noexcept
+        {
+            switch (format)
+            {
+                case TextureFormat::R8_UNorm:
+                    return 1U;
+
+                case TextureFormat::RG8_UNorm:
+                    return 2U;
+
+                case TextureFormat::RGBA8_UNorm:
+                case TextureFormat::BGRA8_UNorm:
+                    return 4U;
+            }
+
+            return 0U;
+        }
+    }
     NullRenderDevice::~NullRenderDevice()
     {
         Shutdown();
@@ -70,6 +90,18 @@ namespace Katz::Render
             if (m_buffers[index].active)
             {
                 ReleaseBufferSlot(
+                    static_cast<std::uint32_t>(index)
+                );
+            }
+        }
+
+        for (std::size_t index = 0;
+             index < m_textures.size();
+             ++index)
+        {
+            if (m_textures[index].active)
+            {
+                ReleaseTextureSlot(
                     static_cast<std::uint32_t>(index)
                 );
             }
@@ -148,6 +180,22 @@ namespace Katz::Render
         }
 
         const BufferSlot& slot = m_buffers[handle.index];
+
+        return slot.active &&
+               slot.generation == handle.generation;
+    }
+
+    bool NullRenderDevice::IsTextureHandleValid(
+        TextureHandle handle
+    ) const noexcept
+    {
+        if (!handle.IsValid() ||
+            handle.index >= m_textures.size())
+        {
+            return false;
+        }
+
+        const TextureSlot& slot = m_textures[handle.index];
 
         return slot.active &&
                slot.generation == handle.generation;
@@ -339,4 +387,223 @@ namespace Katz::Render
 
         return m_buffers[handle.index].desc;
     }
+
+    TextureCreateResult NullRenderDevice::CreateTexture(
+        const TextureDesc& desc,
+        std::span<const std::byte> initialData
+    )
+    {
+        if (!m_initialized)
+        {
+            return {{}, "Render device is not initialized."};
+        }
+
+        if (desc.width == 0U || desc.height == 0U)
+        {
+            return {{}, "Texture dimensions must be greater than zero."};
+        }
+
+        if (m_desc.maximumTextureDimension2D != 0U &&
+            (desc.width > m_desc.maximumTextureDimension2D ||
+             desc.height > m_desc.maximumTextureDimension2D))
+        {
+            return {{}, "Texture exceeds the configured dimension limit."};
+        }
+
+        const std::uint32_t bytesPerPixel =
+            GetBytesPerPixel(desc.format);
+
+        if (bytesPerPixel == 0U)
+        {
+            return {{}, "Unsupported texture format."};
+        }
+
+        constexpr std::uint64_t maxValue =
+            std::numeric_limits<std::uint64_t>::max();
+
+        const std::uint64_t width = desc.width;
+        const std::uint64_t height = desc.height;
+
+        if (width > maxValue / height)
+        {
+            return {{}, "Texture pixel count exceeds the size limit."};
+        }
+
+        const std::uint64_t pixelCount = width * height;
+
+        if (pixelCount > maxValue / bytesPerPixel)
+        {
+            return {{}, "Texture byte size exceeds the size limit."};
+        }
+
+        const std::uint64_t totalBytes =
+            pixelCount * bytesPerPixel;
+
+        if (totalBytes >
+            static_cast<std::uint64_t>(
+                std::numeric_limits<std::size_t>::max()
+            ))
+        {
+            return {{}, "Texture exceeds the platform size limit."};
+        }
+
+        if (m_desc.maximumTextureBytes != 0U &&
+            totalBytes > m_desc.maximumTextureBytes)
+        {
+            return {{}, "Texture exceeds the configured device byte limit."};
+        }
+
+        if (initialData.size() > static_cast<std::size_t>(totalBytes))
+        {
+            return {{}, "Initial texture data exceeds texture capacity."};
+        }
+
+        try
+        {
+            std::vector<std::byte> storage(
+                static_cast<std::size_t>(totalBytes),
+                std::byte{0}
+            );
+
+            std::copy(
+                initialData.begin(),
+                initialData.end(),
+                storage.begin()
+            );
+
+            std::uint32_t index = TextureHandle::InvalidIndex;
+
+            if (!m_freeTextureSlots.empty())
+            {
+                index = m_freeTextureSlots.back();
+                m_freeTextureSlots.pop_back();
+            }
+            else
+            {
+                if (m_textures.size() >=
+                    static_cast<std::size_t>(
+                        TextureHandle::InvalidIndex
+                    ))
+                {
+                    return {{}, "Render texture handle capacity exhausted."};
+                }
+
+                index = static_cast<std::uint32_t>(m_textures.size());
+                m_textures.emplace_back();
+            }
+
+            TextureSlot& slot = m_textures[index];
+
+            slot.desc = desc;
+            slot.data = std::move(storage);
+            slot.active = true;
+
+            return {
+                TextureHandle{index, slot.generation},
+                {}
+            };
+        }
+        catch (const std::exception& exception)
+        {
+            return {
+                {},
+                std::string("Texture creation failed: ") + exception.what()
+            };
+        }
+    }
+
+    bool NullRenderDevice::WriteTexture(
+        TextureHandle handle,
+        std::span<const std::byte> data,
+        std::string& error
+    )
+    {
+        error.clear();
+
+        if (!m_initialized)
+        {
+            error = "Render device is not initialized.";
+            return false;
+        }
+
+        if (!IsTextureHandleValid(handle))
+        {
+            error = "Invalid or stale render texture handle.";
+            return false;
+        }
+
+        TextureSlot& slot = m_textures[handle.index];
+
+        if (data.size() != slot.data.size())
+        {
+            error = "Texture update must provide exactly the texture data size.";
+            return false;
+        }
+
+        std::copy(data.begin(), data.end(), slot.data.begin());
+
+        return true;
+    }
+
+    void NullRenderDevice::ReleaseTextureSlot(std::uint32_t index)
+    {
+        TextureSlot& slot = m_textures[index];
+
+        if (!slot.active)
+        {
+            return;
+        }
+
+        slot.active = false;
+        slot.data.clear();
+        slot.desc = {};
+
+        slot.generation = NextGeneration(slot.generation);
+
+        m_freeTextureSlots.push_back(index);
+    }
+
+    bool NullRenderDevice::DestroyTexture(
+        TextureHandle handle,
+        std::string& error
+    )
+    {
+        error.clear();
+
+        if (!m_initialized)
+        {
+            error = "Render device is not initialized.";
+            return false;
+        }
+
+        if (!IsTextureHandleValid(handle))
+        {
+            error = "Invalid or stale render texture handle.";
+            return false;
+        }
+
+        ReleaseTextureSlot(handle.index);
+
+        return true;
+    }
+
+    bool NullRenderDevice::IsTextureValid(
+        TextureHandle handle
+    ) const noexcept
+    {
+        return m_initialized && IsTextureHandleValid(handle);
+    }
+
+    std::optional<TextureDesc> NullRenderDevice::GetTextureDesc(
+        TextureHandle handle
+    ) const noexcept
+    {
+        if (!m_initialized || !IsTextureHandleValid(handle))
+        {
+            return std::nullopt;
+        }
+
+        return m_textures[handle.index].desc;
+    }
+
 }
