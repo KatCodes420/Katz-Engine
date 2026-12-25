@@ -113,6 +113,9 @@ namespace Katz::Platform
         // Processes pending events for all GLFW windows.
         static void PollEvents() noexcept;
 
+        // Waits for events or until the timeout expires.
+        static void WaitEventsTimeout(double timeoutSeconds) noexcept;
+
         [[nodiscard]] bool IsValid() const noexcept;
         [[nodiscard]] bool ShouldClose() const noexcept;
         void RequestClose() noexcept;

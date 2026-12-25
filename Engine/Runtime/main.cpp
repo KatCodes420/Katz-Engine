@@ -2,11 +2,17 @@
 #include <Katz/Core/Engine.hpp>
 #include <Katz/Core/Log.hpp>
 #include <Katz/Core/Version.hpp>
-#include <Katz/Render/NullRenderDevice.hpp>
 
 #include <Katz/Platform/Directories.hpp>
 #include <Katz/Platform/SystemInfo.hpp>
+#include <Katz/Platform/Window.hpp>
 
+#if defined(KATZ_RUNTIME_HAS_VULKAN)
+#include <Katz/Render/VulkanRenderDevice.hpp>
+#endif
+
+#include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <string>
 
@@ -37,8 +43,7 @@ int main()
         return EXIT_FAILURE;
     }
 
-    const Platform::SystemInfo system =
-        Platform::GetSystemInfo();
+    const Platform::SystemInfo system = Platform::GetSystemInfo();
 
     Core::LogInfo(
         "Operating system: "
@@ -90,7 +95,6 @@ int main()
     Core::Clock startupClock;
 
     Core::LogDebug("Katz Engine platform foundation initialized.");
-    Core::LogInfo("Katz Engine is running.");
 
     Core::LogDebug(
         "Startup elapsed time: "
@@ -98,57 +102,205 @@ int main()
         + " ms"
     );
 
-    // Initialize the rendering hardware abstraction layer.
-    Render::NullRenderDevice renderDevice;
+#if !defined(KATZ_RUNTIME_HAS_VULKAN)
 
-    Render::RenderDeviceDesc renderDesc;
+    Core::LogCritical(
+        "The interactive runtime requires a build with KATZ_ENABLE_VULKAN=ON."
+    );
+
+    engine.Shutdown();
+    return EXIT_FAILURE;
+
+#else
+
+    Platform::WindowDesc windowDesc{};
+    windowDesc.title = "Katz Engine";
+    windowDesc.width = 1280U;
+    windowDesc.height = 720U;
+    windowDesc.resizable = true;
+    windowDesc.visible = true;
+
+    std::string windowError;
+    auto window = Platform::Window::Create(windowDesc, windowError);
+
+    if (!window.has_value())
+    {
+        Core::LogError("Window creation failed: " + windowError);
+        engine.Shutdown();
+        return EXIT_FAILURE;
+    }
+
+    Render::VulkanRenderDevice renderDevice;
+
+    Render::RenderDeviceDesc renderDesc{};
     renderDesc.applicationName = config.applicationName;
 
     std::string renderError;
 
-    if (!renderDevice.Initialize(renderDesc, renderError))
+    if (!renderDevice.InitializeForWindow(
+        renderDesc,
+        *window,
+        renderError
+    ))
     {
-        Core::LogError("Renderer initialization failed: " + renderError);
+        Core::LogError(
+            "Windowed Vulkan renderer initialization failed: "
+            + renderError
+        );
+
+        renderDevice.Shutdown();
+        window.reset();
         engine.Shutdown();
         return EXIT_FAILURE;
     }
 
-    Core::LogInfo("Null renderer initialized.");
+    Core::LogInfo("Windowed Vulkan renderer initialized.");
+    Core::LogInfo("Press Escape or close the window to exit.");
 
-    if (!renderDevice.BeginFrame(renderError))
+    Core::Clock frameClock;
+    double elapsedSeconds = 0.0;
+    std::uint64_t presentedFrames = 0U;
+    int exitCode = EXIT_SUCCESS;
+
+    while (!window->ShouldClose())
     {
-        if (renderDevice.IsFrameSuspended())
+        Platform::Window::PollEvents();
+
+        if (window->IsKeyDown(Platform::KeyCode::Escape))
         {
-            Core::LogInfo(
-                "Initial render frame skipped because the rendering surface is suspended."
-            );
-            renderDevice.Shutdown();
-            engine.Shutdown();
-            return EXIT_SUCCESS;
+            window->RequestClose();
+            continue;
         }
 
-        Core::LogError("Render frame failed: " + renderError);
-        renderDevice.Shutdown();
-        engine.Shutdown();
-        return EXIT_FAILURE;
+        if (window->ShouldClose())
+        {
+            break;
+        }
+
+        // Clamp unusually large time steps, such as after restoring a
+        // minimized window, so visual updates remain stable.
+        const double deltaSeconds =
+            std::clamp(frameClock.Tick(), 0.0, 0.1);
+
+        elapsedSeconds += deltaSeconds;
+
+        if (!renderDevice.BeginFrame(renderError))
+        {
+            if (renderDevice.IsFrameSuspended())
+            {
+                // A minimized or temporarily unavailable surface is not
+                // a fatal error. Sleep until events arrive or time expires.
+                Platform::Window::WaitEventsTimeout(0.05);
+                continue;
+            }
+
+            Core::LogError(
+                "Beginning render frame failed: " + renderError
+            );
+
+            exitCode = EXIT_FAILURE;
+            break;
+        }
+
+        const Render::RenderTargetHandle backbuffer =
+            renderDevice.GetCurrentBackbufferRenderTarget();
+
+        if (!backbuffer.IsValid())
+        {
+            renderError = "No valid swapchain backbuffer was acquired.";
+
+            std::string abortError;
+            (void)renderDevice.AbortFrame(abortError);
+
+            Core::LogError(renderError);
+            if (!abortError.empty())
+            {
+                Core::LogError("Frame abort failed: " + abortError);
+            }
+
+            exitCode = EXIT_FAILURE;
+            break;
+        }
+
+        if (!renderDevice.BindRenderTarget(backbuffer, renderError))
+        {
+            const std::string operationError = renderError;
+            std::string abortError;
+            (void)renderDevice.AbortFrame(abortError);
+
+            Core::LogError(
+                "Binding the window backbuffer failed: " + operationError
+            );
+
+            if (!abortError.empty())
+            {
+                Core::LogError("Frame abort failed: " + abortError);
+            }
+
+            exitCode = EXIT_FAILURE;
+            break;
+        }
+
+        // Animate a subtle background using the frame delta time. This
+        // provides immediate visual confirmation that the frame loop runs.
+        const float pulse = static_cast<float>(
+            0.5 + 0.5 * std::sin(elapsedSeconds * 0.65)
+        );
+
+        const Render::ClearColorValue clearColor{
+            0.025F + 0.035F * pulse,
+            0.040F + 0.025F * (1.0F - pulse),
+            0.075F + 0.050F * (1.0F - pulse),
+            1.0F
+        };
+
+        if (!renderDevice.ClearColor(clearColor, renderError))
+        {
+            const std::string operationError = renderError;
+            std::string abortError;
+            (void)renderDevice.AbortFrame(abortError);
+
+            Core::LogError(
+                "Clearing the window backbuffer failed: " + operationError
+            );
+
+            if (!abortError.empty())
+            {
+                Core::LogError("Frame abort failed: " + abortError);
+            }
+
+            exitCode = EXIT_FAILURE;
+            break;
+        }
+
+        if (!renderDevice.EndFrame(renderError))
+        {
+            Core::LogError(
+                "Submitting or presenting the render frame failed: "
+                + renderError
+            );
+
+            exitCode = EXIT_FAILURE;
+            break;
+        }
+
+        ++presentedFrames;
     }
 
-    if (!renderDevice.EndFrame(renderError))
-    {
-        Core::LogError("Render frame completion failed: " + renderError);
-        renderDevice.Shutdown();
-        engine.Shutdown();
-        return EXIT_FAILURE;
-    }
+    // The device borrows the window, so shut it down before destroying
+    // the GLFW window and its Vulkan surface.
+    renderDevice.Shutdown();
+    window.reset();
 
     Core::LogInfo(
-        "First render frame completed: "
-        + std::to_string(renderDevice.FrameIndex())
+        "Runtime stopped after presenting "
+        + std::to_string(presentedFrames)
+        + " frames."
     );
-
-    renderDevice.Shutdown();
 
     engine.Shutdown();
 
-    return EXIT_SUCCESS;
+    return exitCode;
+
+#endif
 }

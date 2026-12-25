@@ -226,6 +226,11 @@ target_link_libraries(katz_engine PRIVATE
     Katz::Render
 )
 
+if(KATZ_ENABLE_VULKAN)
+    target_link_libraries(katz_engine PRIVATE Katz::Vulkan)
+    target_compile_definitions(katz_engine PRIVATE KATZ_RUNTIME_HAS_VULKAN=1)
+endif()
+
 katz_enable_warnings(katz_engine)
 
 # Tests

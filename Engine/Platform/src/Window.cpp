@@ -222,6 +222,14 @@ namespace Katz::Platform
         }
     }
 
+    void Window::WaitEventsTimeout(double timeoutSeconds) noexcept
+    {
+        if (g_glfwInitialized && timeoutSeconds > 0.0)
+        {
+            glfwWaitEventsTimeout(timeoutSeconds);
+        }
+    }
+
     bool Window::IsValid() const noexcept
     {
         return m_handle != nullptr;
