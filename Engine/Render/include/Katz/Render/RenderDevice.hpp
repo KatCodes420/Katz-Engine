@@ -30,6 +30,23 @@ namespace Katz::Render
 
         [[nodiscard]] virtual std::uint64_t FrameIndex() const noexcept = 0;
 
+        [[nodiscard]] virtual SamplerCreateResult CreateSampler(
+            const SamplerDesc& desc
+        ) = 0;
+
+        virtual bool DestroySampler(
+            SamplerHandle handle,
+            std::string& error
+        ) = 0;
+
+        [[nodiscard]] virtual bool IsSamplerValid(
+            SamplerHandle handle
+        ) const noexcept = 0;
+
+        [[nodiscard]] virtual std::optional<SamplerDesc> GetSamplerDesc(
+            SamplerHandle handle
+        ) const noexcept = 0;
+
         [[nodiscard]] virtual TextureCreateResult CreateTexture(
             const TextureDesc& desc,
             std::span<const std::byte> initialData = {}

@@ -10,6 +10,34 @@ namespace Katz::Render
 {
     namespace
     {
+        bool IsValidSamplerFilter(SamplerFilter filter) noexcept
+        {
+            switch (filter)
+            {
+                case SamplerFilter::Nearest:
+                case SamplerFilter::Linear:
+                    return true;
+            }
+
+            return false;
+        }
+
+        bool IsValidSamplerAddressMode(
+            SamplerAddressMode mode
+        ) noexcept
+        {
+            switch (mode)
+            {
+                case SamplerAddressMode::Repeat:
+                case SamplerAddressMode::MirroredRepeat:
+                case SamplerAddressMode::ClampToEdge:
+                case SamplerAddressMode::ClampToBorder:
+                    return true;
+            }
+
+            return false;
+        }
+
         std::uint32_t GetBytesPerPixel(TextureFormat format) noexcept
         {
             switch (format)
@@ -107,6 +135,18 @@ namespace Katz::Render
             }
         }
 
+        for (std::size_t index = 0;
+             index < m_samplers.size();
+             ++index)
+        {
+            if (m_samplers[index].active)
+            {
+                ReleaseSamplerSlot(
+                    static_cast<std::uint32_t>(index)
+                );
+            }
+        }
+
         m_initialized = false;
         m_frameIndex = 0U;
     }
@@ -180,6 +220,22 @@ namespace Katz::Render
         }
 
         const BufferSlot& slot = m_buffers[handle.index];
+
+        return slot.active &&
+               slot.generation == handle.generation;
+    }
+
+    bool NullRenderDevice::IsSamplerHandleValid(
+        SamplerHandle handle
+    ) const noexcept
+    {
+        if (!handle.IsValid() ||
+            handle.index >= m_samplers.size())
+        {
+            return false;
+        }
+
+        const SamplerSlot& slot = m_samplers[handle.index];
 
         return slot.active &&
                slot.generation == handle.generation;
@@ -386,6 +442,138 @@ namespace Katz::Render
         }
 
         return m_buffers[handle.index].desc;
+    }
+
+
+    SamplerCreateResult NullRenderDevice::CreateSampler(
+        const SamplerDesc& desc
+    )
+    {
+        if (!m_initialized)
+        {
+            return {{}, "Render device is not initialized."};
+        }
+
+        if (!IsValidSamplerFilter(desc.minFilter) ||
+            !IsValidSamplerFilter(desc.magFilter))
+        {
+            return {{}, "Sampler contains an unsupported filter mode."};
+        }
+
+        if (!IsValidSamplerAddressMode(desc.addressU) ||
+            !IsValidSamplerAddressMode(desc.addressV))
+        {
+            return {{}, "Sampler contains an unsupported address mode."};
+        }
+
+        try
+        {
+            std::uint32_t index = SamplerHandle::InvalidIndex;
+
+            if (!m_freeSamplerSlots.empty())
+            {
+                index = m_freeSamplerSlots.back();
+                m_freeSamplerSlots.pop_back();
+            }
+            else
+            {
+                if (m_desc.maximumSamplerCount != 0U &&
+                    m_samplers.size() >=
+                        static_cast<std::size_t>(
+                            m_desc.maximumSamplerCount
+                        ))
+                {
+                    return {{}, "Configured sampler capacity exhausted."};
+                }
+
+                if (m_samplers.size() >=
+                    static_cast<std::size_t>(
+                        SamplerHandle::InvalidIndex
+                    ))
+                {
+                    return {{}, "Render sampler handle capacity exhausted."};
+                }
+
+                index = static_cast<std::uint32_t>(m_samplers.size());
+                m_samplers.emplace_back();
+            }
+
+            SamplerSlot& slot = m_samplers[index];
+
+            slot.desc = desc;
+            slot.active = true;
+
+            return {
+                SamplerHandle{index, slot.generation},
+                {}
+            };
+        }
+        catch (const std::exception& exception)
+        {
+            return {
+                {},
+                std::string("Sampler creation failed: ") + exception.what()
+            };
+        }
+    }
+
+    void NullRenderDevice::ReleaseSamplerSlot(std::uint32_t index)
+    {
+        SamplerSlot& slot = m_samplers[index];
+
+        if (!slot.active)
+        {
+            return;
+        }
+
+        slot.active = false;
+        slot.desc = {};
+        slot.generation = NextGeneration(slot.generation);
+
+        m_freeSamplerSlots.push_back(index);
+    }
+
+    bool NullRenderDevice::DestroySampler(
+        SamplerHandle handle,
+        std::string& error
+    )
+    {
+        error.clear();
+
+        if (!m_initialized)
+        {
+            error = "Render device is not initialized.";
+            return false;
+        }
+
+        if (!IsSamplerHandleValid(handle))
+        {
+            error = "Invalid or stale render sampler handle.";
+            return false;
+        }
+
+        ReleaseSamplerSlot(handle.index);
+
+        return true;
+    }
+
+    bool NullRenderDevice::IsSamplerValid(
+        SamplerHandle handle
+    ) const noexcept
+    {
+        return m_initialized && IsSamplerHandleValid(handle);
+    }
+
+    std::optional<SamplerDesc> NullRenderDevice::GetSamplerDesc(
+        SamplerHandle handle
+    ) const noexcept
+    {
+        if (!m_initialized || !IsSamplerHandleValid(handle))
+        {
+            return std::nullopt;
+        }
+
+        return m_samplers[handle.index].desc;
     }
 
     TextureCreateResult NullRenderDevice::CreateTexture(

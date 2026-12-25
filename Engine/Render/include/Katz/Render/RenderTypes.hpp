@@ -29,6 +29,20 @@ namespace Katz::Render
         BGRA8_UNorm
     };
 
+    enum class SamplerFilter : std::uint8_t
+    {
+        Nearest,
+        Linear
+    };
+
+    enum class SamplerAddressMode : std::uint8_t
+    {
+        Repeat,
+        MirroredRepeat,
+        ClampToEdge,
+        ClampToBorder
+    };
+
     struct BufferHandle final
     {
         static constexpr std::uint32_t InvalidIndex =
@@ -67,6 +81,25 @@ namespace Katz::Render
         ) = default;
     };
 
+    struct SamplerHandle final
+    {
+        static constexpr std::uint32_t InvalidIndex =
+            std::numeric_limits<std::uint32_t>::max();
+
+        std::uint32_t index{InvalidIndex};
+        std::uint32_t generation{0};
+
+        [[nodiscard]] bool IsValid() const noexcept
+        {
+            return index != InvalidIndex && generation != 0U;
+        }
+
+        friend bool operator==(
+            const SamplerHandle&,
+            const SamplerHandle&
+        ) = default;
+    };
+
     struct BufferDesc final
     {
         std::uint64_t sizeBytes{0};
@@ -79,6 +112,14 @@ namespace Katz::Render
         std::uint32_t width{0};
         std::uint32_t height{0};
         TextureFormat format{TextureFormat::RGBA8_UNorm};
+    };
+
+    struct SamplerDesc final
+    {
+        SamplerFilter minFilter{SamplerFilter::Linear};
+        SamplerFilter magFilter{SamplerFilter::Linear};
+        SamplerAddressMode addressU{SamplerAddressMode::Repeat};
+        SamplerAddressMode addressV{SamplerAddressMode::Repeat};
     };
 
     struct RenderDeviceDesc final
@@ -97,6 +138,9 @@ namespace Katz::Render
 
         // Zero means no additional 2D texture dimension limit.
         std::uint32_t maximumTextureDimension2D{16384U};
+
+        // Zero means no additional device-level sampler limit.
+        std::uint32_t maximumSamplerCount{4096U};
     };
 
     struct BufferCreateResult final
@@ -113,6 +157,17 @@ namespace Katz::Render
     struct TextureCreateResult final
     {
         TextureHandle handle{};
+        std::string error;
+
+        [[nodiscard]] bool Succeeded() const noexcept
+        {
+            return handle.IsValid();
+        }
+    };
+
+    struct SamplerCreateResult final
+    {
+        SamplerHandle handle{};
         std::string error;
 
         [[nodiscard]] bool Succeeded() const noexcept

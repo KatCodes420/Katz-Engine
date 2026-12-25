@@ -29,6 +29,9 @@ int main()
     using Katz::Render::RenderDeviceDesc;
     using Katz::Render::TextureDesc;
     using Katz::Render::TextureFormat;
+    using Katz::Render::SamplerAddressMode;
+    using Katz::Render::SamplerDesc;
+    using Katz::Render::SamplerFilter;
 
     NullRenderDevice device;
 
@@ -62,9 +65,21 @@ int main()
     textureDesc.height = 4U;
     textureDesc.format = TextureFormat::RGBA8_UNorm;
 
+    SamplerDesc samplerDesc;
+    samplerDesc.minFilter = SamplerFilter::Nearest;
+    samplerDesc.magFilter = SamplerFilter::Linear;
+    samplerDesc.addressU = SamplerAddressMode::Repeat;
+    samplerDesc.addressV = SamplerAddressMode::ClampToEdge;
+
     if (!Check(
         !device.CreateTexture(textureDesc).Succeeded(),
         "Texture creation before initialization must fail."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !device.CreateSampler(samplerDesc).Succeeded(),
+        "Sampler creation before initialization must fail."
     ))
         return EXIT_FAILURE;
 
@@ -80,6 +95,7 @@ int main()
     deviceDesc.maximumBufferBytes = 128U;
     deviceDesc.maximumTextureBytes = 128U;
     deviceDesc.maximumTextureDimension2D = 64U;
+    deviceDesc.maximumSamplerCount = 2U;
 
     if (!Check(
         device.Initialize(deviceDesc, error),
@@ -382,6 +398,110 @@ int main()
     ))
         return EXIT_FAILURE;
 
+
+    // Sampler description validation and resource lifetime.
+    SamplerDesc invalidFilterSampler = samplerDesc;
+    invalidFilterSampler.minFilter =
+        static_cast<SamplerFilter>(255U);
+
+    if (!Check(
+        !device.CreateSampler(invalidFilterSampler).Succeeded(),
+        "Unsupported sampler filters must be rejected."
+    ))
+        return EXIT_FAILURE;
+
+    SamplerDesc invalidAddressSampler = samplerDesc;
+    invalidAddressSampler.addressU =
+        static_cast<SamplerAddressMode>(255U);
+
+    if (!Check(
+        !device.CreateSampler(invalidAddressSampler).Succeeded(),
+        "Unsupported sampler address modes must be rejected."
+    ))
+        return EXIT_FAILURE;
+
+    const auto createdSampler = device.CreateSampler(samplerDesc);
+
+    if (!Check(
+        createdSampler.Succeeded(),
+        "Valid sampler creation should succeed."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        device.IsSamplerValid(createdSampler.handle),
+        "New sampler handle should be valid."
+    ))
+        return EXIT_FAILURE;
+
+    const auto storedSamplerDescription =
+        device.GetSamplerDesc(createdSampler.handle);
+
+    if (!Check(
+        storedSamplerDescription.has_value() &&
+        storedSamplerDescription->minFilter == SamplerFilter::Nearest &&
+        storedSamplerDescription->magFilter == SamplerFilter::Linear &&
+        storedSamplerDescription->addressU == SamplerAddressMode::Repeat &&
+        storedSamplerDescription->addressV ==
+            SamplerAddressMode::ClampToEdge,
+        "Created sampler description should be preserved."
+    ))
+        return EXIT_FAILURE;
+
+    const auto secondSampler = device.CreateSampler(samplerDesc);
+
+    if (!Check(
+        secondSampler.Succeeded(),
+        "Device should allow a second sampler within its limit."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !device.CreateSampler(samplerDesc).Succeeded(),
+        "Sampler creation beyond the device limit must fail."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        device.DestroySampler(createdSampler.handle, error),
+        "Destroying a valid sampler should succeed."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !device.IsSamplerValid(createdSampler.handle),
+        "Destroyed sampler handle must become invalid."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !device.GetSamplerDesc(createdSampler.handle).has_value(),
+        "Destroyed sampler description must not be accessible."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !device.DestroySampler(createdSampler.handle, error),
+        "Destroying a stale sampler handle must fail."
+    ))
+        return EXIT_FAILURE;
+
+    const auto reusedSampler = device.CreateSampler(samplerDesc);
+
+    if (!Check(
+        reusedSampler.Succeeded(),
+        "Sampler slot should be reusable after destruction."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        reusedSampler.handle.index == createdSampler.handle.index &&
+        reusedSampler.handle.generation !=
+            createdSampler.handle.generation,
+        "Reused sampler slots must have a different generation."
+    ))
+        return EXIT_FAILURE;
+
     // Shutdown invalidates outstanding handles.
     device.Shutdown();
 
@@ -404,8 +524,21 @@ int main()
         return EXIT_FAILURE;
 
     if (!Check(
+        !device.IsSamplerValid(reusedSampler.handle) &&
+        !device.IsSamplerValid(secondSampler.handle),
+        "Shutdown must invalidate outstanding sampler handles."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
         !device.CreateTexture(textureDesc).Succeeded(),
         "Texture creation after shutdown must fail."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !device.CreateSampler(samplerDesc).Succeeded(),
+        "Sampler creation after shutdown must fail."
     ))
         return EXIT_FAILURE;
 
@@ -426,7 +559,10 @@ int main()
         !device.IsBufferValid(created.handle) &&
         !device.IsBufferValid(reused.handle) &&
         !device.IsTextureValid(createdTexture.handle) &&
-        !device.IsTextureValid(reusedTexture.handle),
+        !device.IsTextureValid(reusedTexture.handle) &&
+        !device.IsSamplerValid(createdSampler.handle) &&
+        !device.IsSamplerValid(secondSampler.handle) &&
+        !device.IsSamplerValid(reusedSampler.handle),
         "Handles from previous device sessions must remain invalid."
     ))
         return EXIT_FAILURE;
@@ -451,11 +587,21 @@ int main()
     ))
         return EXIT_FAILURE;
 
+    const auto samplerAfterRestart =
+        device.CreateSampler(samplerDesc);
+
+    if (!Check(
+        samplerAfterRestart.Succeeded() &&
+        samplerAfterRestart.handle != reusedSampler.handle,
+        "New device session should generate fresh sampler handles."
+    ))
+        return EXIT_FAILURE;
+
     device.Shutdown();
 
     std::cout
         << "[PASS] Katz Engine RHI initialization, frames, buffers, "
-        << "textures, validation and handle lifetime tests passed.\n";
+        << "textures, samplers, validation and handle lifetime tests passed.\n";
 
     return EXIT_SUCCESS;
 }

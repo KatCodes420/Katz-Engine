@@ -33,6 +33,23 @@ namespace Katz::Render
 
         [[nodiscard]] std::uint64_t FrameIndex() const noexcept override;
 
+        [[nodiscard]] SamplerCreateResult CreateSampler(
+            const SamplerDesc& desc
+        ) override;
+
+        bool DestroySampler(
+            SamplerHandle handle,
+            std::string& error
+        ) override;
+
+        [[nodiscard]] bool IsSamplerValid(
+            SamplerHandle handle
+        ) const noexcept override;
+
+        [[nodiscard]] std::optional<SamplerDesc> GetSamplerDesc(
+            SamplerHandle handle
+        ) const noexcept override;
+
         [[nodiscard]] TextureCreateResult CreateTexture(
             const TextureDesc& desc,
             std::span<const std::byte> initialData = {}
@@ -99,6 +116,13 @@ namespace Katz::Render
             std::vector<std::byte> data;
         };
 
+        struct SamplerSlot final
+        {
+            std::uint32_t generation{1};
+            bool active{false};
+            SamplerDesc desc{};
+        };
+
         [[nodiscard]] static std::uint32_t NextGeneration(
             std::uint32_t generation
         ) noexcept;
@@ -115,6 +139,12 @@ namespace Katz::Render
 
         void ReleaseTextureSlot(std::uint32_t index);
 
+        [[nodiscard]] bool IsSamplerHandleValid(
+            SamplerHandle handle
+        ) const noexcept;
+
+        void ReleaseSamplerSlot(std::uint32_t index);
+
         RenderDeviceDesc m_desc{};
 
         std::vector<BufferSlot> m_buffers;
@@ -122,6 +152,9 @@ namespace Katz::Render
 
         std::vector<TextureSlot> m_textures;
         std::vector<std::uint32_t> m_freeTextureSlots;
+
+        std::vector<SamplerSlot> m_samplers;
+        std::vector<std::uint32_t> m_freeSamplerSlots;
 
         bool m_initialized{false};
         bool m_frameActive{false};
