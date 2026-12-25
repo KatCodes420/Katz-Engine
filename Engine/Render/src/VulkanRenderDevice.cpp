@@ -1,6 +1,10 @@
 #include <Katz/Render/VulkanRenderDevice.hpp>
 
 #include <array>
+#include <vector>
+#include <exception>
+#include <cstring>
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <span>
@@ -28,6 +32,110 @@ namespace Katz::Render
         {
             return {{}, UnsupportedMessage(operation)};
         }
+
+        std::uint64_t GetIndexTypeSize(IndexType type) noexcept
+        {
+            switch (type)
+            {
+            case IndexType::UInt16:
+                return sizeof(std::uint16_t);
+            case IndexType::UInt32:
+                return sizeof(std::uint32_t);
+            }
+
+            return 0U;
+        }
+
+        std::uint32_t GetVertexAttributeFormatSize(
+            VertexAttributeFormat format
+        ) noexcept
+        {
+            switch (format)
+            {
+            case VertexAttributeFormat::Float32:
+                return 4U;
+            case VertexAttributeFormat::Float32x2:
+                return 8U;
+            case VertexAttributeFormat::Float32x3:
+                return 12U;
+            case VertexAttributeFormat::Float32x4:
+                return 16U;
+            case VertexAttributeFormat::UNorm8x4:
+                return 4U;
+            }
+
+            return 0U;
+        }
+
+        bool IsVertexFetchRangeValid(
+            const VertexInputLayout& layout,
+            std::uint64_t bufferSizeBytes,
+            std::uint64_t bufferOffsetBytes,
+            std::uint64_t firstVertex,
+            std::uint64_t vertexCount
+        ) noexcept
+        {
+            if (layout.attributes.empty())
+            {
+                return true;
+            }
+
+            if (layout.strideBytes == 0U ||
+                vertexCount == 0U ||
+                bufferOffsetBytes > bufferSizeBytes)
+            {
+                return false;
+            }
+
+            std::uint64_t maximumAttributeEnd = 0U;
+
+            for (const VertexAttributeDesc& attribute : layout.attributes)
+            {
+                const std::uint32_t attributeSize =
+                    GetVertexAttributeFormatSize(attribute.format);
+
+                if (attributeSize == 0U ||
+                    attribute.offsetBytes > layout.strideBytes ||
+                    attributeSize >
+                        layout.strideBytes - attribute.offsetBytes)
+                {
+                    return false;
+                }
+
+                const std::uint64_t attributeEnd =
+                    static_cast<std::uint64_t>(attribute.offsetBytes) +
+                    attributeSize;
+
+                maximumAttributeEnd =
+                    std::max(maximumAttributeEnd, attributeEnd);
+            }
+
+            const std::uint64_t availableBytes =
+                bufferSizeBytes - bufferOffsetBytes;
+
+            if (maximumAttributeEnd > availableBytes)
+            {
+                return false;
+            }
+
+            const std::uint64_t lastVertexOffset = vertexCount - 1U;
+
+            if (firstVertex >
+                std::numeric_limits<std::uint64_t>::max() -
+                    lastVertexOffset)
+            {
+                return false;
+            }
+
+            const std::uint64_t lastVertex =
+                firstVertex + lastVertexOffset;
+
+            const std::uint64_t remainingBytes =
+                availableBytes - maximumAttributeEnd;
+
+            return lastVertex <= remainingBytes / layout.strideBytes;
+        }
+
     }
 
     VulkanRenderDevice::~VulkanRenderDevice()
@@ -129,6 +237,18 @@ namespace Katz::Render
             return false;
         }
 
+        if (!m_graphicsPipelines.Initialize(
+            m_context,
+            m_shaders,
+            m_renderTargets,
+            desc.maximumGraphicsPipelineCount,
+            error
+        ))
+        {
+            Shutdown();
+            return false;
+        }
+
         m_desc = desc;
         m_frameIndex = 0U;
         m_recordingStats = {};
@@ -157,6 +277,7 @@ namespace Katz::Render
         m_commandBuffers.clear();
 
         m_frameFence.Shutdown();
+        m_graphicsPipelines.Shutdown();
         m_renderTargets.Shutdown();
         m_textures.Shutdown();
         m_shaders.Shutdown();
@@ -179,7 +300,8 @@ namespace Katz::Render
             m_buffers.IsInitialized() &&
             m_shaders.IsInitialized() &&
             m_textures.IsInitialized() &&
-            m_renderTargets.IsInitialized();
+            m_renderTargets.IsInitialized() &&
+            m_graphicsPipelines.IsInitialized();
     }
 
     RenderBackend VulkanRenderDevice::GetBackend() const noexcept
@@ -433,6 +555,15 @@ namespace Katz::Render
     void VulkanRenderDevice::ResetRenderState() noexcept
     {
         m_boundRenderTarget = {};
+        m_boundGraphicsPipeline = {};
+
+        m_boundVertexBuffer = {};
+        m_boundVertexBufferOffset = 0U;
+
+        m_boundIndexBuffer = {};
+        m_boundIndexBufferOffset = 0U;
+        m_boundIndexType = IndexType::UInt16;
+
         m_renderPassActive = false;
     }
 
@@ -474,6 +605,9 @@ namespace Katz::Render
         {
             return false;
         }
+
+        m_boundVertexBuffer = handle;
+        m_boundVertexBufferOffset = offset;
 
         return RecordCommandCount(error);
     }
@@ -519,48 +653,436 @@ namespace Katz::Render
             return false;
         }
 
+        m_boundIndexBuffer = handle;
+        m_boundIndexBufferOffset = offset;
+        m_boundIndexType = indexType;
+
         return RecordCommandCount(error);
     }
 
     bool VulkanRenderDevice::Draw(
-        std::uint32_t,
-        std::uint32_t,
-        std::uint32_t,
-        std::uint32_t,
+        std::uint32_t vertexCount,
+        std::uint32_t instanceCount,
+        std::uint32_t firstVertex,
+        std::uint32_t firstInstance,
         std::string& error
     )
     {
         error.clear();
 
-        if (!IsInitialized() || !m_frameActive)
+        if (!IsInitialized())
         {
-            error = "Draw requires an initialized device and active frame.";
+            error = "Render device is not initialized.";
             return false;
         }
 
-        error = "Draw is unavailable until Vulkan graphics pipeline and render-target support is integrated.";
-        return false;
+        if (!m_frameActive)
+        {
+            error = "Draw requires an active render frame.";
+            return false;
+        }
+
+        if (vertexCount == 0U || instanceCount == 0U)
+        {
+            error = "Draw vertex and instance counts must be greater than zero.";
+            return false;
+        }
+
+        if (!m_graphicsPipelines.IsGraphicsPipelineValid(
+            m_boundGraphicsPipeline
+        ))
+        {
+            error = "Draw requires a valid bound graphics pipeline.";
+            return false;
+        }
+
+        if (!m_renderPassActive ||
+            !m_renderTargets.IsRenderTargetValid(m_boundRenderTarget))
+        {
+            error = "Draw requires a bound render target, viewport and scissor.";
+            return false;
+        }
+
+        const std::optional<GraphicsPipelineDesc> pipelineDesc =
+            m_graphicsPipelines.GetGraphicsPipelineDesc(
+                m_boundGraphicsPipeline
+            );
+
+        if (!pipelineDesc.has_value())
+        {
+            error = "Failed to retrieve the bound graphics pipeline description.";
+            return false;
+        }
+
+        const std::optional<RenderTargetDesc> targetDesc =
+            m_renderTargets.GetRenderTargetDesc(m_boundRenderTarget);
+
+        if (!targetDesc.has_value())
+        {
+            error = "Failed to retrieve the bound render target description.";
+            return false;
+        }
+
+        if ((pipelineDesc->depthState.testEnable ||
+             pipelineDesc->depthState.writeEnable) &&
+            !targetDesc->depthAttachment.IsValid())
+        {
+            error = "Depth-enabled pipeline requires a depth attachment.";
+            return false;
+        }
+
+        if (!m_buffers.IsBufferValid(m_boundVertexBuffer))
+        {
+            error = "Draw requires a valid bound vertex buffer.";
+            return false;
+        }
+
+        const std::optional<BufferDesc> vertexBufferDesc =
+            m_buffers.GetBufferDesc(m_boundVertexBuffer);
+
+        if (!vertexBufferDesc.has_value() ||
+            vertexBufferDesc->usage != BufferUsage::Vertex ||
+            m_boundVertexBufferOffset >= vertexBufferDesc->sizeBytes)
+        {
+            error = "Bound vertex buffer state is invalid.";
+            return false;
+        }
+
+        if (!IsVertexFetchRangeValid(
+            pipelineDesc->vertexInput,
+            vertexBufferDesc->sizeBytes,
+            m_boundVertexBufferOffset,
+            firstVertex,
+            vertexCount
+        ))
+        {
+            error = "Draw exceeds the bound vertex buffer's attribute range.";
+            return false;
+        }
+
+        constexpr std::uint32_t maxValue =
+            std::numeric_limits<std::uint32_t>::max();
+
+        if (firstVertex > maxValue - vertexCount ||
+            firstInstance > maxValue - instanceCount)
+        {
+            error = "Draw range exceeds the supported integer range.";
+            return false;
+        }
+
+        if (m_recordingStats.commandCount ==
+                std::numeric_limits<std::uint64_t>::max() ||
+            m_recordingStats.drawCallCount ==
+                std::numeric_limits<std::uint64_t>::max())
+        {
+            error = "Draw frame statistics counter exhausted.";
+            return false;
+        }
+
+        if (!m_commandPool.Draw(
+            m_commandBuffers.front(),
+            vertexCount,
+            instanceCount,
+            firstVertex,
+            firstInstance,
+            error
+        ))
+        {
+            return false;
+        }
+
+        ++m_recordingStats.commandCount;
+        ++m_recordingStats.drawCallCount;
+
+        return true;
     }
 
     bool VulkanRenderDevice::DrawIndexed(
-        std::uint32_t,
-        std::uint32_t,
-        std::uint32_t,
-        std::int32_t,
-        std::uint32_t,
+        std::uint32_t indexCount,
+        std::uint32_t instanceCount,
+        std::uint32_t firstIndex,
+        std::int32_t vertexOffset,
+        std::uint32_t firstInstance,
         std::string& error
     )
     {
         error.clear();
 
-        if (!IsInitialized() || !m_frameActive)
+        if (!IsInitialized())
         {
-            error = "DrawIndexed requires an initialized device and active frame.";
+            error = "Render device is not initialized.";
             return false;
         }
 
-        error = "DrawIndexed is unavailable until Vulkan graphics pipeline and render-target support is integrated.";
-        return false;
+        if (!m_frameActive)
+        {
+            error = "Indexed draw requires an active render frame.";
+            return false;
+        }
+
+        if (indexCount == 0U || instanceCount == 0U)
+        {
+            error = "Indexed draw index and instance counts must be greater than zero.";
+            return false;
+        }
+
+        if (!m_graphicsPipelines.IsGraphicsPipelineValid(
+            m_boundGraphicsPipeline
+        ))
+        {
+            error = "Indexed draw requires a valid bound graphics pipeline.";
+            return false;
+        }
+
+        if (!m_renderPassActive ||
+            !m_renderTargets.IsRenderTargetValid(m_boundRenderTarget))
+        {
+            error = "Indexed draw requires a bound render target, viewport and scissor.";
+            return false;
+        }
+
+        const std::optional<GraphicsPipelineDesc> pipelineDesc =
+            m_graphicsPipelines.GetGraphicsPipelineDesc(
+                m_boundGraphicsPipeline
+            );
+
+        if (!pipelineDesc.has_value())
+        {
+            error = "Failed to retrieve the bound graphics pipeline description.";
+            return false;
+        }
+
+        const std::optional<RenderTargetDesc> targetDesc =
+            m_renderTargets.GetRenderTargetDesc(m_boundRenderTarget);
+
+        if (!targetDesc.has_value())
+        {
+            error = "Failed to retrieve the bound render target description.";
+            return false;
+        }
+
+        if ((pipelineDesc->depthState.testEnable ||
+             pipelineDesc->depthState.writeEnable) &&
+            !targetDesc->depthAttachment.IsValid())
+        {
+            error = "Depth-enabled pipeline requires a depth attachment.";
+            return false;
+        }
+
+        if (!m_buffers.IsBufferValid(m_boundVertexBuffer))
+        {
+            error = "Indexed draw requires a valid bound vertex buffer.";
+            return false;
+        }
+
+        if (!m_buffers.IsBufferValid(m_boundIndexBuffer))
+        {
+            error = "Indexed draw requires a valid bound index buffer.";
+            return false;
+        }
+
+        const std::optional<BufferDesc> vertexBufferDesc =
+            m_buffers.GetBufferDesc(m_boundVertexBuffer);
+
+        const std::optional<BufferDesc> indexBufferDesc =
+            m_buffers.GetBufferDesc(m_boundIndexBuffer);
+
+        if (!vertexBufferDesc.has_value() ||
+            !indexBufferDesc.has_value() ||
+            vertexBufferDesc->usage != BufferUsage::Vertex ||
+            m_boundVertexBufferOffset >= vertexBufferDesc->sizeBytes)
+        {
+            error = "Bound vertex buffer state is invalid.";
+            return false;
+        }
+
+        if (indexBufferDesc->usage != BufferUsage::Index)
+        {
+            error = "Bound index buffer state is invalid.";
+            return false;
+        }
+
+        const std::uint64_t indexSize =
+            GetIndexTypeSize(m_boundIndexType);
+
+        if (indexSize == 0U ||
+            m_boundIndexBufferOffset >= indexBufferDesc->sizeBytes ||
+            m_boundIndexBufferOffset % indexSize != 0U)
+        {
+            error = "Bound index type or offset is invalid.";
+            return false;
+        }
+
+        const std::uint64_t availableBytes =
+            indexBufferDesc->sizeBytes - m_boundIndexBufferOffset;
+
+        if (firstIndex > availableBytes / indexSize)
+        {
+            error = "Indexed draw start exceeds index buffer capacity.";
+            return false;
+        }
+
+        const std::uint64_t firstIndexBytes =
+            static_cast<std::uint64_t>(firstIndex) * indexSize;
+
+        const std::uint64_t remainingBytes =
+            availableBytes - firstIndexBytes;
+
+        if (indexCount > remainingBytes / indexSize)
+        {
+            error = "Indexed draw exceeds index buffer capacity.";
+            return false;
+        }
+
+        constexpr std::uint32_t maxValue =
+            std::numeric_limits<std::uint32_t>::max();
+
+        if (firstInstance > maxValue - instanceCount ||
+            firstIndex > maxValue - indexCount)
+        {
+            error = "Indexed draw range exceeds the supported integer range.";
+            return false;
+        }
+
+        // Match the Null backend: when attributes are present, validate the
+        // actual effective vertex indices, including signed vertexOffset.
+        if (!pipelineDesc->vertexInput.attributes.empty())
+        {
+            const std::uint64_t indexDataSize64 =
+                static_cast<std::uint64_t>(indexCount) * indexSize;
+
+            if (indexDataSize64 >
+                static_cast<std::uint64_t>(
+                    std::numeric_limits<std::size_t>::max()
+                ))
+            {
+                error = "Indexed draw index data exceeds host addressable memory.";
+                return false;
+            }
+
+            std::vector<std::byte> indexData;
+
+            try
+            {
+                indexData.resize(
+                    static_cast<std::size_t>(indexDataSize64)
+                );
+            }
+            catch (const std::exception& exception)
+            {
+                error = std::string("Indexed draw index inspection allocation failed: ") +
+                    exception.what();
+                return false;
+            }
+
+            VulkanBuffer* indexBuffer =
+                m_buffers.GetNativeBuffer(m_boundIndexBuffer);
+
+            if (indexBuffer == nullptr ||
+                !indexBuffer->Read(
+                    m_boundIndexBufferOffset + firstIndexBytes,
+                    std::span<std::byte>(
+                        indexData.data(),
+                        indexData.size()
+                    ),
+                    error
+                ))
+            {
+                if (error.empty())
+                {
+                    error = "Failed to read the bound index buffer.";
+                }
+
+                return false;
+            }
+
+            std::uint64_t maximumVertexIndex = 0U;
+
+            for (std::uint32_t i = 0U; i < indexCount; ++i)
+            {
+                const std::size_t byteOffset =
+                    static_cast<std::size_t>(i) *
+                    static_cast<std::size_t>(indexSize);
+
+                std::uint32_t rawIndex = 0U;
+
+                if (m_boundIndexType == IndexType::UInt16)
+                {
+                    std::uint16_t value = 0U;
+                    std::memcpy(
+                        &value,
+                        indexData.data() + byteOffset,
+                        sizeof(value)
+                    );
+                    rawIndex = value;
+                }
+                else
+                {
+                    std::memcpy(
+                        &rawIndex,
+                        indexData.data() + byteOffset,
+                        sizeof(rawIndex)
+                    );
+                }
+
+                const std::int64_t effectiveVertexIndex =
+                    static_cast<std::int64_t>(rawIndex) +
+                    static_cast<std::int64_t>(vertexOffset);
+
+                if (effectiveVertexIndex < 0)
+                {
+                    error = "Indexed draw produces a negative vertex index.";
+                    return false;
+                }
+
+                maximumVertexIndex = std::max(
+                    maximumVertexIndex,
+                    static_cast<std::uint64_t>(effectiveVertexIndex)
+                );
+            }
+
+            if (!IsVertexFetchRangeValid(
+                pipelineDesc->vertexInput,
+                vertexBufferDesc->sizeBytes,
+                m_boundVertexBufferOffset,
+                maximumVertexIndex,
+                1U
+            ))
+            {
+                error = "Indexed draw exceeds the bound vertex buffer's attribute range.";
+                return false;
+            }
+        }
+
+        if (m_recordingStats.commandCount ==
+                std::numeric_limits<std::uint64_t>::max() ||
+            m_recordingStats.drawCallCount ==
+                std::numeric_limits<std::uint64_t>::max() ||
+            m_recordingStats.indexedDrawCallCount ==
+                std::numeric_limits<std::uint64_t>::max())
+        {
+            error = "Indexed draw frame statistics counter exhausted.";
+            return false;
+        }
+
+        if (!m_commandPool.DrawIndexed(
+            m_commandBuffers.front(),
+            indexCount,
+            instanceCount,
+            firstIndex,
+            vertexOffset,
+            firstInstance,
+            error
+        ))
+        {
+            return false;
+        }
+
+        ++m_recordingStats.commandCount;
+        ++m_recordingStats.drawCallCount;
+        ++m_recordingStats.indexedDrawCallCount;
+
+        return true;
     }
 
     BufferCreateResult VulkanRenderDevice::CreateBuffer(
@@ -677,6 +1199,13 @@ namespace Katz::Render
             return false;
         }
 
+        if (!m_renderTargets.IsRenderTargetValid(handle))
+        {
+            error = "Invalid or stale render target handle.";
+            return false;
+        }
+
+        m_graphicsPipelines.ReleaseRenderTarget(handle);
         return m_renderTargets.DestroyRenderTarget(handle, error);
     }
 
@@ -770,6 +1299,30 @@ namespace Katz::Render
             }
         }
 
+        VkPipeline pipelineToBind = VK_NULL_HANDLE;
+
+        if (m_boundGraphicsPipeline.IsValid())
+        {
+            if (!m_graphicsPipelines.IsGraphicsPipelineValid(
+                m_boundGraphicsPipeline
+            ))
+            {
+                error = "The bound graphics pipeline is no longer valid.";
+                return false;
+            }
+
+            pipelineToBind = m_graphicsPipelines.GetNativePipeline(
+                m_boundGraphicsPipeline,
+                handle,
+                error
+            );
+
+            if (pipelineToBind == VK_NULL_HANDLE)
+            {
+                return false;
+            }
+        }
+
         if (m_recordingStats.commandCount ==
             std::numeric_limits<std::uint64_t>::max())
         {
@@ -817,6 +1370,15 @@ namespace Katz::Render
 
         m_renderPassActive = true;
         m_boundRenderTarget = handle;
+
+        if (pipelineToBind != VK_NULL_HANDLE)
+        {
+            vkCmdBindPipeline(
+                commandBuffer,
+                VK_PIPELINE_BIND_POINT_GRAPHICS,
+                pipelineToBind
+            );
+        }
 
         // A newly bound target starts with a full-size viewport and scissor.
         const VkViewport viewport{
@@ -1210,29 +1772,123 @@ namespace Katz::Render
         return Unsupported(error, "BindDescriptorSet");
     }
 
-    GraphicsPipelineCreateResult VulkanRenderDevice::CreateGraphicsPipeline(const GraphicsPipelineDesc&)
+    GraphicsPipelineCreateResult VulkanRenderDevice::CreateGraphicsPipeline(
+        const GraphicsPipelineDesc& desc
+    )
     {
-        return UnsupportedCreate<GraphicsPipelineCreateResult>("CreateGraphicsPipeline");
+        if (!IsInitialized())
+        {
+            return {{}, "Cannot create a graphics pipeline before Vulkan device initialization."};
+        }
+
+        return m_graphicsPipelines.CreateGraphicsPipeline(desc);
     }
 
-    bool VulkanRenderDevice::DestroyGraphicsPipeline(GraphicsPipelineHandle, std::string& error)
+    bool VulkanRenderDevice::DestroyGraphicsPipeline(
+        GraphicsPipelineHandle handle,
+        std::string& error
+    )
     {
-        return Unsupported(error, "DestroyGraphicsPipeline");
+        error.clear();
+
+        if (!IsInitialized())
+        {
+            error = "Cannot destroy a graphics pipeline before Vulkan device initialization.";
+            return false;
+        }
+
+        if (m_frameActive || m_submissionPending)
+        {
+            error = "Cannot destroy a graphics pipeline while a frame is active or pending.";
+            return false;
+        }
+
+        return m_graphicsPipelines.DestroyGraphicsPipeline(handle, error);
     }
 
-    bool VulkanRenderDevice::IsGraphicsPipelineValid(GraphicsPipelineHandle) const noexcept
+    bool VulkanRenderDevice::IsGraphicsPipelineValid(
+        GraphicsPipelineHandle handle
+    ) const noexcept
     {
-        return false;
+        return IsInitialized() &&
+            m_graphicsPipelines.IsGraphicsPipelineValid(handle);
     }
 
-    std::optional<GraphicsPipelineDesc> VulkanRenderDevice::GetGraphicsPipelineDesc(GraphicsPipelineHandle) const
+    std::optional<GraphicsPipelineDesc>
+    VulkanRenderDevice::GetGraphicsPipelineDesc(
+        GraphicsPipelineHandle handle
+    ) const
     {
-        return std::nullopt;
+        if (!IsInitialized())
+        {
+            return std::nullopt;
+        }
+
+        return m_graphicsPipelines.GetGraphicsPipelineDesc(handle);
     }
 
-    bool VulkanRenderDevice::BindGraphicsPipeline(GraphicsPipelineHandle, std::string& error)
+    bool VulkanRenderDevice::BindGraphicsPipeline(
+        GraphicsPipelineHandle handle,
+        std::string& error
+    )
     {
-        return Unsupported(error, "BindGraphicsPipeline");
+        error.clear();
+
+        if (!IsInitialized())
+        {
+            error = "Cannot bind a graphics pipeline before Vulkan device initialization.";
+            return false;
+        }
+
+        if (!m_frameActive)
+        {
+            error = "Graphics pipeline binding requires an active frame.";
+            return false;
+        }
+
+        if (!m_graphicsPipelines.IsGraphicsPipelineValid(handle))
+        {
+            error = "Invalid or stale graphics pipeline handle.";
+            return false;
+        }
+
+        if (m_recordingStats.commandCount ==
+            std::numeric_limits<std::uint64_t>::max())
+        {
+            error = "Vulkan frame command counter capacity exhausted.";
+            return false;
+        }
+
+        // Binding may precede the render target. In that case the target bind
+        // will lazily create and bind the compatible native variant.
+        if (m_renderPassActive)
+        {
+            if (!m_renderTargets.IsRenderTargetValid(m_boundRenderTarget))
+            {
+                error = "Graphics pipeline binding requires a valid bound render target.";
+                return false;
+            }
+
+            const VkPipeline pipeline = m_graphicsPipelines.GetNativePipeline(
+                handle,
+                m_boundRenderTarget,
+                error
+            );
+
+            if (pipeline == VK_NULL_HANDLE)
+            {
+                return false;
+            }
+
+            vkCmdBindPipeline(
+                m_commandBuffers.front(),
+                VK_PIPELINE_BIND_POINT_GRAPHICS,
+                pipeline
+            );
+        }
+
+        m_boundGraphicsPipeline = handle;
+        return RecordCommandCount(error);
     }
 
     ShaderCreateResult VulkanRenderDevice::CreateShader(

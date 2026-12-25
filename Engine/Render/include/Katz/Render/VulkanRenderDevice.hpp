@@ -6,6 +6,7 @@
 #include <Katz/Render/VulkanShaderRegistry.hpp>
 #include <Katz/Render/VulkanTextureRegistry.hpp>
 #include <Katz/Render/VulkanRenderTargetRegistry.hpp>
+#include <Katz/Render/VulkanGraphicsPipelineRegistry.hpp>
 #include <Katz/Render/VulkanContext.hpp>
 
 #include <cstdint>
@@ -310,6 +311,7 @@ namespace Katz::Render
         VulkanShaderRegistry m_shaders;
         VulkanTextureRegistry m_textures;
         VulkanRenderTargetRegistry m_renderTargets;
+        VulkanGraphicsPipelineRegistry m_graphicsPipelines;
 
         RenderDeviceDesc m_desc{};
 
@@ -318,6 +320,15 @@ namespace Katz::Render
         RenderFrameStats m_lastFrameStats{};
 
         RenderTargetHandle m_boundRenderTarget{};
+        GraphicsPipelineHandle m_boundGraphicsPipeline{};
+
+        BufferHandle m_boundVertexBuffer{};
+        std::uint64_t m_boundVertexBufferOffset{0U};
+
+        BufferHandle m_boundIndexBuffer{};
+        std::uint64_t m_boundIndexBufferOffset{0U};
+        IndexType m_boundIndexType{IndexType::UInt16};
+
         bool m_renderPassActive{false};
 
         bool m_initialized{false};

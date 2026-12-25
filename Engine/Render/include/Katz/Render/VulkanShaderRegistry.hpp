@@ -60,6 +60,11 @@ namespace Katz::Render
             ShaderHandle handle
         ) const noexcept;
 
+        // The returned view remains valid until this registry is modified.
+        [[nodiscard]] std::span<const std::byte> GetShaderBytecode(
+            ShaderHandle handle
+        ) const noexcept;
+
         [[nodiscard]] std::size_t GetActiveShaderCount() const noexcept;
 
     private:
@@ -68,6 +73,7 @@ namespace Katz::Render
             std::uint32_t generation{1U};
             bool active{false};
             ShaderDesc desc{};
+            std::vector<std::byte> bytecode;
             VulkanShaderModule module;
         };
 

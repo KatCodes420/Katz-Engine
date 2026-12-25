@@ -65,6 +65,7 @@ namespace Katz::Render
             slot.module.Shutdown();
             slot.active = false;
             slot.desc = {};
+            slot.bytecode.clear();
         }
 
         m_slots.clear();
@@ -179,6 +180,13 @@ namespace Katz::Render
 
         try
         {
+            // Retain the original bytes so graphics pipelines can snapshot
+            // their shader inputs independently of shader-handle lifetime.
+            std::vector<std::byte> storedBytecode(
+                bytecode.begin(),
+                bytecode.end()
+            );
+
             // Copy to aligned storage before interpreting bytecode as SPIR-V.
             std::vector<std::uint32_t> words(
                 bytecode.size() / sizeof(std::uint32_t)
@@ -217,6 +225,7 @@ namespace Katz::Render
             ShaderSlot& slot = m_slots[index];
 
             slot.desc = std::move(storedDesc);
+            slot.bytecode = std::move(storedBytecode);
             slot.module = std::move(module);
             slot.active = true;
 
@@ -270,6 +279,7 @@ namespace Katz::Render
 
         slot.module.Shutdown();
         slot.desc = {};
+        slot.bytecode.clear();
         slot.active = false;
         slot.generation = NextGeneration(slot.generation);
 
@@ -319,6 +329,18 @@ namespace Katz::Render
         }
 
         return &m_slots[handle.index].module;
+    }
+
+    std::span<const std::byte> VulkanShaderRegistry::GetShaderBytecode(
+        ShaderHandle handle
+    ) const noexcept
+    {
+        if (!IsInitialized() || !IsHandleValid(handle))
+        {
+            return {};
+        }
+
+        return m_slots[handle.index].bytecode;
     }
 
     std::size_t VulkanShaderRegistry::GetActiveShaderCount() const noexcept

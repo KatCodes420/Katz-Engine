@@ -168,6 +168,7 @@ if(KATZ_ENABLE_VULKAN)
         Engine/Render/src/VulkanDescriptor.cpp
         Engine/Render/src/VulkanPipelineLayout.cpp
         Engine/Render/src/VulkanGraphicsPipeline.cpp
+        Engine/Render/src/VulkanGraphicsPipelineRegistry.cpp
         Engine/Render/src/VulkanShaderModule.cpp
         Engine/Render/src/VulkanShaderRegistry.cpp
         Engine/Render/src/VulkanTextureRegistry.cpp
@@ -696,6 +697,32 @@ if(KATZ_BUILD_TESTS)
         add_test(
             NAME Katz.Render.VulkanMeshDraw
             COMMAND katz_vulkan_mesh_draw_tests
+        )
+
+        add_executable(katz_vulkan_render_device_pipeline_tests
+            Tests/VulkanRenderDevicePipelineTests.cpp
+        )
+
+        add_dependencies(
+            katz_vulkan_render_device_pipeline_tests
+            katz_vulkan_test_shaders
+        )
+
+        target_link_libraries(katz_vulkan_render_device_pipeline_tests
+            PRIVATE
+                Katz::Vulkan
+        )
+
+        target_compile_definitions(katz_vulkan_render_device_pipeline_tests
+            PRIVATE
+                KATZ_TEST_SHADER_DIR="${KATZ_VULKAN_TEST_SHADER_DIR}"
+        )
+
+        katz_enable_warnings(katz_vulkan_render_device_pipeline_tests)
+
+        add_test(
+            NAME Katz.Render.VulkanRenderDevicePipeline
+            COMMAND katz_vulkan_render_device_pipeline_tests
         )
     endif()
 
