@@ -108,6 +108,10 @@ namespace Katz::Render
             DescriptorSetHandle handle
         ) const noexcept = 0;
 
+        [[nodiscard]] virtual bool IsDescriptorSetComplete(
+            DescriptorSetHandle handle
+        ) const noexcept = 0;
+
         [[nodiscard]] virtual std::optional<DescriptorSetLayoutHandle>
         GetDescriptorSetLayout(
             DescriptorSetHandle handle

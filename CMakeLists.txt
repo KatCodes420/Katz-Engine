@@ -111,6 +111,7 @@ katz_enable_warnings(katz_assets)
 # Rendering Hardware Interface
 add_library(katz_render
     Engine/Render/src/NullRenderDevice.cpp
+    Engine/Render/src/Material.cpp
 )
 
 add_library(Katz::Render ALIAS katz_render)

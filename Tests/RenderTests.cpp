@@ -1,4 +1,5 @@
 #include <Katz/Render/NullRenderDevice.hpp>
+#include <Katz/Render/Material.hpp>
 
 #include <array>
 #include <cstddef>
@@ -38,6 +39,8 @@ int main()
     using Katz::Render::ShaderDesc;
     using Katz::Render::ShaderStage;
     using Katz::Render::GraphicsPipelineDesc;
+    using Katz::Render::Material;
+    using Katz::Render::MaterialDesc;
     using Katz::Render::PrimitiveTopology;
     using Katz::Render::IndexType;
     using Katz::Render::RenderTargetDesc;
@@ -1668,6 +1671,105 @@ int main()
     ))
         return EXIT_FAILURE;
 
+    // Material creation and validation.
+    if (!Check(
+        device.IsDescriptorSetComplete(descriptorSet.handle) &&
+        !device.IsDescriptorSetComplete(incompleteDescriptorSet.handle),
+        "Descriptor completeness queries should distinguish populated sets."
+    ))
+        return EXIT_FAILURE;
+
+    MaterialDesc materialDesc;
+    materialDesc.pipeline = reusedPipeline.handle;
+    materialDesc.descriptorSets = {descriptorSet.handle};
+
+    const auto material = Material::Create(device, materialDesc, error);
+
+    if (!Check(
+        material.has_value(),
+        "A material with a compatible pipeline and descriptor set should be created."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        material->IsValid(),
+        "A newly created material should be valid."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        material->GetDesc().pipeline == reusedPipeline.handle &&
+        material->GetDesc().descriptorSets.size() == 1U &&
+        material->GetDesc().descriptorSets[0] == descriptorSet.handle,
+        "Material descriptions should preserve their pipeline and descriptor sets."
+    ))
+        return EXIT_FAILURE;
+
+    MaterialDesc invalidMaterialDesc = materialDesc;
+    invalidMaterialDesc.pipeline = {};
+
+    if (!Check(
+        !Material::Create(device, invalidMaterialDesc, error).has_value(),
+        "Materials with invalid pipeline handles must be rejected."
+    ))
+        return EXIT_FAILURE;
+
+    invalidMaterialDesc = materialDesc;
+    invalidMaterialDesc.pipeline = createdPipeline.handle;
+
+    if (!Check(
+        !Material::Create(device, invalidMaterialDesc, error).has_value(),
+        "Materials with stale pipeline handles must be rejected."
+    ))
+        return EXIT_FAILURE;
+
+    invalidMaterialDesc = materialDesc;
+    invalidMaterialDesc.descriptorSets.clear();
+
+    if (!Check(
+        !Material::Create(device, invalidMaterialDesc, error).has_value(),
+        "Materials missing required descriptor sets must be rejected."
+    ))
+        return EXIT_FAILURE;
+
+    invalidMaterialDesc = materialDesc;
+    invalidMaterialDesc.descriptorSets.push_back(descriptorSet.handle);
+
+    if (!Check(
+        !Material::Create(device, invalidMaterialDesc, error).has_value(),
+        "Materials with excess descriptor sets must be rejected."
+    ))
+        return EXIT_FAILURE;
+
+    invalidMaterialDesc = materialDesc;
+    invalidMaterialDesc.descriptorSets = {alternateDescriptorSet.handle};
+
+    if (!Check(
+        !Material::Create(device, invalidMaterialDesc, error).has_value(),
+        "Materials with incompatible descriptor set layouts must be rejected."
+    ))
+        return EXIT_FAILURE;
+
+    invalidMaterialDesc = materialDesc;
+    invalidMaterialDesc.descriptorSets = {incompleteDescriptorSet.handle};
+
+    if (!Check(
+        !Material::Create(device, invalidMaterialDesc, error).has_value(),
+        "Materials with incomplete descriptor sets must be rejected."
+    ))
+        return EXIT_FAILURE;
+
+    invalidMaterialDesc = materialDesc;
+    invalidMaterialDesc.descriptorSets = {
+        Katz::Render::DescriptorSetHandle{}
+    };
+
+    if (!Check(
+        !Material::Create(device, invalidMaterialDesc, error).has_value(),
+        "Materials with invalid descriptor set handles must be rejected."
+    ))
+        return EXIT_FAILURE;
+
     BufferDesc indexBufferDesc;
     indexBufferDesc.sizeBytes = 32U;
     indexBufferDesc.usage = BufferUsage::Index;
@@ -1744,6 +1846,12 @@ int main()
     if (!Check(
         !device.BindDescriptorSet(0U, descriptorSet.handle, error),
         "Descriptor set binding outside a frame must fail."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !material->Bind(error),
+        "Material binding outside a render frame must fail."
     ))
         return EXIT_FAILURE;
 
@@ -2073,8 +2181,8 @@ int main()
         return EXIT_FAILURE;
 
     if (!Check(
-        device.BindDescriptorSet(0U, descriptorSet.handle, error),
-        "A complete compatible descriptor set should bind successfully."
+        material->Bind(error),
+        "A valid material should bind its pipeline and descriptor sets."
     ))
         return EXIT_FAILURE;
 
@@ -2146,7 +2254,7 @@ int main()
     const auto firstFrameStats = device.GetLastFrameStats();
 
     if (!Check(
-        firstFrameStats.commandCount == 11U &&
+        firstFrameStats.commandCount == 12U &&
         firstFrameStats.drawCallCount == 2U &&
         firstFrameStats.indexedDrawCallCount == 1U &&
         firstFrameStats.clearCallCount == 2U,
@@ -2192,8 +2300,8 @@ int main()
         return EXIT_FAILURE;
 
     if (!Check(
-        device.BindGraphicsPipeline(reusedPipeline.handle, error),
-        "Depth-enabled pipeline binding should succeed before compatibility validation."
+        material->Bind(error),
+        "Material should bind the depth-enabled pipeline and its descriptor set."
     ))
         return EXIT_FAILURE;
 
@@ -2241,7 +2349,7 @@ int main()
     const auto secondFrameStats = device.GetLastFrameStats();
 
     if (!Check(
-        secondFrameStats.commandCount == 7U &&
+        secondFrameStats.commandCount == 8U &&
         secondFrameStats.drawCallCount == 1U &&
         secondFrameStats.indexedDrawCallCount == 1U &&
         secondFrameStats.clearCallCount == 0U,
@@ -2330,6 +2438,18 @@ int main()
         !device.IsGraphicsPipelineValid(reusedPipeline.handle) &&
         !device.IsGraphicsPipelineValid(secondPipeline.handle),
         "Shutdown must invalidate outstanding graphics pipeline handles."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !material->IsValid(),
+        "Materials must become invalid when their render device shuts down."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !material->Bind(error),
+        "Invalid materials must reject binding after device shutdown."
     ))
         return EXIT_FAILURE;
 

@@ -111,6 +111,10 @@ namespace Katz::Render
             DescriptorSetHandle handle
         ) const noexcept override;
 
+        [[nodiscard]] bool IsDescriptorSetComplete(
+            DescriptorSetHandle handle
+        ) const noexcept override;
+
         [[nodiscard]] std::optional<DescriptorSetLayoutHandle>
         GetDescriptorSetLayout(
             DescriptorSetHandle handle
@@ -448,9 +452,6 @@ namespace Katz::Render
             DescriptorSetHandle handle
         ) const noexcept;
 
-        [[nodiscard]] bool IsDescriptorSetComplete(
-            DescriptorSetHandle handle
-        ) const noexcept;
 
         [[nodiscard]] bool AreDescriptorSetsBoundForPipeline(
             GraphicsPipelineHandle pipeline
