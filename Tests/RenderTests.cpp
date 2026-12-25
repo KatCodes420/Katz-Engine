@@ -2067,6 +2067,89 @@ int main()
     ))
         return EXIT_FAILURE;
 
+    Katz::Render::LightingSettings lightingSettings{};
+    lightingSettings.lightDirection = {-0.45F, 0.80F, 0.60F};
+    lightingSettings.lightColor = {0.90F, 0.80F, 0.70F};
+    lightingSettings.lightIntensity = 0.75F;
+    lightingSettings.ambientStrength = 0.20F;
+    lightingSettings.diffuseStrength = 0.85F;
+
+    Katz::Render::LightingUniformData lightingUniformData{};
+
+    if (!Check(
+        Katz::Render::BuildLightingUniformData(
+            lightingSettings,
+            lightingUniformData,
+            error
+        ),
+        "Valid lighting settings should produce uniform data."
+    ))
+        return EXIT_FAILURE;
+
+    const float normalizedDirectionLengthSquared =
+        lightingUniformData.lightDirection[0] *
+            lightingUniformData.lightDirection[0] +
+        lightingUniformData.lightDirection[1] *
+            lightingUniformData.lightDirection[1] +
+        lightingUniformData.lightDirection[2] *
+            lightingUniformData.lightDirection[2];
+
+    if (!Check(
+        normalizedDirectionLengthSquared > 0.999F &&
+        normalizedDirectionLengthSquared < 1.001F &&
+        lightingUniformData.lightDirection[3] == 0.0F &&
+        lightingUniformData.lightColorIntensity[0] == 0.90F &&
+        lightingUniformData.lightColorIntensity[1] == 0.80F &&
+        lightingUniformData.lightColorIntensity[2] == 0.70F &&
+        lightingUniformData.lightColorIntensity[3] == 0.75F &&
+        lightingUniformData.surfaceResponse[0] == 0.20F &&
+        lightingUniformData.surfaceResponse[1] == 0.85F &&
+        lightingUniformData.surfaceResponse[2] == 0.0F &&
+        lightingUniformData.surfaceResponse[3] == 0.0F,
+        "Lighting uniforms should contain a normalized direction and configured light response."
+    ))
+        return EXIT_FAILURE;
+
+    Katz::Render::LightingSettings invalidLightingSettings = lightingSettings;
+    invalidLightingSettings.lightDirection = {0.0F, 0.0F, 0.0F};
+
+    if (!Check(
+        !Katz::Render::BuildLightingUniformData(
+            invalidLightingSettings,
+            lightingUniformData,
+            error
+        ) &&
+        !error.empty(),
+        "Lighting with a zero direction must be rejected."
+    ))
+        return EXIT_FAILURE;
+
+    invalidLightingSettings = lightingSettings;
+    invalidLightingSettings.ambientStrength = 1.5F;
+
+    if (!Check(
+        !Katz::Render::BuildLightingUniformData(
+            invalidLightingSettings,
+            lightingUniformData,
+            error
+        ) &&
+        !error.empty(),
+        "Lighting with an out-of-range ambient strength must be rejected."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        Katz::Render::WriteLightingUniformBuffer(
+            device,
+            cameraUniformBuffer.handle,
+            0U,
+            lightingSettings,
+            error
+        ),
+        "Valid lighting uniforms should upload to a uniform buffer."
+    ))
+        return EXIT_FAILURE;
+
     CameraUniformData cameraUniformData{};
 
     if (!Check(

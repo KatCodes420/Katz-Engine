@@ -728,6 +728,34 @@ int main()
     }
 
     // Shared layout: one uniform buffer visible to the vertex stage.
+    Render::BufferDesc lightingBufferDesc{};
+    lightingBufferDesc.sizeBytes = sizeof(Render::LightingUniformData);
+    lightingBufferDesc.usage = Render::BufferUsage::Uniform;
+    lightingBufferDesc.dynamic = true;
+
+    const Render::BufferCreateResult lightingBuffer =
+        renderDevice.CreateBuffer(lightingBufferDesc);
+
+    if (!lightingBuffer.Succeeded())
+    {
+        return setupFailure(
+            "Lighting uniform buffer creation failed: " + lightingBuffer.error
+        );
+    }
+
+    Render::LightingSettings lightingSettings{};
+
+    if (!Render::WriteLightingUniformBuffer(
+        renderDevice,
+        lightingBuffer.handle,
+        0U,
+        lightingSettings,
+        error
+    ))
+    {
+        return setupFailure("Lighting uniform upload failed: " + error);
+    }
+
     Render::DescriptorSetLayoutDesc uniformLayoutDesc{};
     uniformLayoutDesc.bindings = {
         {
@@ -746,6 +774,27 @@ int main()
         return setupFailure(
             "Uniform descriptor layout creation failed: " +
             uniformLayout.error
+        );
+    }
+
+    Render::DescriptorSetLayoutDesc lightingLayoutDesc{};
+    lightingLayoutDesc.bindings = {
+        {
+            0U,
+            Render::DescriptorResourceType::UniformBuffer,
+            Render::ShaderStageFlags::Fragment,
+            1U
+        }
+    };
+
+    const Render::DescriptorSetLayoutCreateResult lightingLayout =
+        renderDevice.CreateDescriptorSetLayout(lightingLayoutDesc);
+
+    if (!lightingLayout.Succeeded())
+    {
+        return setupFailure(
+            "Lighting descriptor layout creation failed: " +
+            lightingLayout.error
         );
     }
 
@@ -777,6 +826,16 @@ int main()
         return setupFailure(
             "Environment descriptor set creation failed: " +
             environmentObjectSet.error
+        );
+    }
+
+    const Render::DescriptorSetCreateResult lightingSet =
+        renderDevice.CreateDescriptorSet(lightingLayout.handle);
+
+    if (!lightingSet.Succeeded())
+    {
+        return setupFailure(
+            "Lighting descriptor set creation failed: " + lightingSet.error
         );
     }
 
@@ -821,9 +880,23 @@ int main()
         );
     }
 
+    if (!renderDevice.WriteDescriptorBuffer(
+        lightingSet.handle,
+        0U,
+        0U,
+        lightingBuffer.handle,
+        0U,
+        sizeof(Render::LightingUniformData),
+        error
+    ))
+    {
+        return setupFailure("Lighting descriptor write failed: " + error);
+    }
+
     if (!renderDevice.IsDescriptorSetComplete(cameraSet.handle) ||
         !renderDevice.IsDescriptorSetComplete(objectSet.handle) ||
-        !renderDevice.IsDescriptorSetComplete(environmentObjectSet.handle))
+        !renderDevice.IsDescriptorSetComplete(environmentObjectSet.handle) ||
+        !renderDevice.IsDescriptorSetComplete(lightingSet.handle))
     {
         return setupFailure(
             "Cube camera or object descriptor set is incomplete."
@@ -872,7 +945,8 @@ int main()
 
     pipelineDesc.descriptorSetLayouts = {
         uniformLayout.handle,
-        uniformLayout.handle
+        uniformLayout.handle,
+        lightingLayout.handle
     };
 
     const Render::GraphicsPipelineCreateResult pipeline =
@@ -890,7 +964,8 @@ int main()
     materialDesc.pipeline = pipeline.handle;
     materialDesc.descriptorSets = {
         cameraSet.handle,
-        objectSet.handle
+        objectSet.handle,
+        lightingSet.handle
     };
 
     auto material = Render::Material::Create(
@@ -908,7 +983,8 @@ int main()
     environmentMaterialDesc.pipeline = pipeline.handle;
     environmentMaterialDesc.descriptorSets = {
         cameraSet.handle,
-        environmentObjectSet.handle
+        environmentObjectSet.handle,
+        lightingSet.handle
     };
 
     auto environmentMaterial = Render::Material::Create(

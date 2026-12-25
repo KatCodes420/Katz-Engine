@@ -1,6 +1,7 @@
 #include <Katz/Render/RenderUniforms.hpp>
 
 #include <span>
+#include <cmath>
 
 namespace Katz::Render
 {
@@ -131,6 +132,88 @@ namespace Katz::Render
         return true;
     }
 
+    bool BuildLightingUniformData(
+        const LightingSettings& settings,
+        LightingUniformData& output,
+        std::string& error
+    )
+    {
+        error.clear();
+
+        const Math::Vector3& direction = settings.lightDirection;
+        const Math::Vector3& color = settings.lightColor;
+
+        if (!std::isfinite(direction.x) ||
+            !std::isfinite(direction.y) ||
+            !std::isfinite(direction.z) ||
+            !std::isfinite(color.x) ||
+            !std::isfinite(color.y) ||
+            !std::isfinite(color.z) ||
+            !std::isfinite(settings.lightIntensity) ||
+            !std::isfinite(settings.ambientStrength) ||
+            !std::isfinite(settings.diffuseStrength))
+        {
+            error = "Lighting settings must contain only finite values.";
+            return false;
+        }
+
+        if (color.x < 0.0F || color.y < 0.0F || color.z < 0.0F ||
+            settings.lightIntensity < 0.0F)
+        {
+            error = "Light color and intensity cannot be negative.";
+            return false;
+        }
+
+        if (settings.ambientStrength < 0.0F ||
+            settings.ambientStrength > 1.0F ||
+            settings.diffuseStrength < 0.0F ||
+            settings.diffuseStrength > 1.0F)
+        {
+            error = "Ambient and diffuse strengths must be in the range [0, 1].";
+            return false;
+        }
+
+        const double directionLength = std::sqrt(
+            static_cast<double>(direction.x) * direction.x +
+            static_cast<double>(direction.y) * direction.y +
+            static_cast<double>(direction.z) * direction.z
+        );
+
+        if (!std::isfinite(directionLength) || directionLength <= 1.0e-8)
+        {
+            error = "Light direction must have a finite, non-zero length.";
+            return false;
+        }
+
+        const float inverseLength =
+            static_cast<float>(1.0 / directionLength);
+
+        LightingUniformData candidate;
+        candidate.lightDirection = {
+            direction.x * inverseLength,
+            direction.y * inverseLength,
+            direction.z * inverseLength,
+            0.0F
+        };
+
+        candidate.lightColorIntensity = {
+            color.x,
+            color.y,
+            color.z,
+            settings.lightIntensity
+        };
+
+        candidate.surfaceResponse = {
+            settings.ambientStrength,
+            settings.diffuseStrength,
+            0.0F,
+            0.0F
+        };
+
+        output = candidate;
+        return true;
+    }
+
     bool WriteCameraUniformBuffer(
         IRenderDevice& device,
         BufferHandle buffer,
@@ -142,6 +225,24 @@ namespace Katz::Render
         CameraUniformData data;
 
         if (!BuildCameraUniformData(camera, data, error))
+        {
+            return false;
+        }
+
+        return WriteUniformData(device, buffer, offset, data, error);
+    }
+
+    bool WriteLightingUniformBuffer(
+        IRenderDevice& device,
+        BufferHandle buffer,
+        std::uint64_t offset,
+        const LightingSettings& settings,
+        std::string& error
+    )
+    {
+        LightingUniformData data;
+
+        if (!BuildLightingUniformData(settings, data, error))
         {
             return false;
         }
