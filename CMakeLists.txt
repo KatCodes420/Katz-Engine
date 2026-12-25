@@ -171,6 +171,7 @@ if(KATZ_ENABLE_VULKAN)
         Engine/Render/src/VulkanShaderModule.cpp
         Engine/Render/src/VulkanShaderRegistry.cpp
         Engine/Render/src/VulkanTextureRegistry.cpp
+        Engine/Render/src/VulkanRenderTargetRegistry.cpp
         Engine/Render/src/VulkanRenderPass.cpp
     )
 
@@ -432,6 +433,22 @@ if(KATZ_BUILD_TESTS)
         add_test(
             NAME Katz.Render.VulkanTextureRegistry
             COMMAND katz_vulkan_texture_registry_tests
+        )
+
+        add_executable(katz_vulkan_render_target_registry_tests
+            Tests/VulkanRenderTargetRegistryTests.cpp
+        )
+
+        target_link_libraries(katz_vulkan_render_target_registry_tests
+            PRIVATE
+                Katz::Vulkan
+        )
+
+        katz_enable_warnings(katz_vulkan_render_target_registry_tests)
+
+        add_test(
+            NAME Katz.Render.VulkanRenderTargetRegistry
+            COMMAND katz_vulkan_render_target_registry_tests
         )
 
 

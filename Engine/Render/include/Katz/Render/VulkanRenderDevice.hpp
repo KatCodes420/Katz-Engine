@@ -5,6 +5,7 @@
 #include <Katz/Render/VulkanBufferRegistry.hpp>
 #include <Katz/Render/VulkanShaderRegistry.hpp>
 #include <Katz/Render/VulkanTextureRegistry.hpp>
+#include <Katz/Render/VulkanRenderTargetRegistry.hpp>
 #include <Katz/Render/VulkanContext.hpp>
 
 #include <cstdint>
@@ -307,6 +308,7 @@ namespace Katz::Render
         VulkanBufferRegistry m_buffers;
         VulkanShaderRegistry m_shaders;
         VulkanTextureRegistry m_textures;
+        VulkanRenderTargetRegistry m_renderTargets;
 
         RenderDeviceDesc m_desc{};
 

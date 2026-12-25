@@ -117,6 +117,17 @@ namespace Katz::Render
             return false;
         }
 
+        if (!m_renderTargets.Initialize(
+            m_context,
+            m_textures,
+            desc.maximumRenderTargetCount,
+            error
+        ))
+        {
+            Shutdown();
+            return false;
+        }
+
         m_desc = desc;
         m_frameIndex = 0U;
         m_recordingStats = {};
@@ -145,6 +156,7 @@ namespace Katz::Render
         m_commandBuffers.clear();
 
         m_frameFence.Shutdown();
+        m_renderTargets.Shutdown();
         m_textures.Shutdown();
         m_shaders.Shutdown();
         m_buffers.Shutdown();
@@ -165,7 +177,8 @@ namespace Katz::Render
             m_frameFence.IsInitialized() &&
             m_buffers.IsInitialized() &&
             m_shaders.IsInitialized() &&
-            m_textures.IsInitialized();
+            m_textures.IsInitialized() &&
+            m_renderTargets.IsInitialized();
     }
 
     RenderBackend VulkanRenderDevice::GetBackend() const noexcept
@@ -610,24 +623,64 @@ namespace Katz::Render
         return m_buffers.GetBufferDesc(handle);
     }
 
-    RenderTargetCreateResult VulkanRenderDevice::CreateRenderTarget(const RenderTargetDesc&)
+    RenderTargetCreateResult VulkanRenderDevice::CreateRenderTarget(
+        const RenderTargetDesc& desc
+    )
     {
-        return UnsupportedCreate<RenderTargetCreateResult>("CreateRenderTarget");
+        if (!IsInitialized())
+        {
+            return {{}, "Cannot create a render target before Vulkan device initialization."};
+        }
+
+        if (m_frameActive || m_submissionPending)
+        {
+            return {{}, "Cannot create a render target while a frame is active or pending."};
+        }
+
+        return m_renderTargets.CreateRenderTarget(desc);
     }
 
-    bool VulkanRenderDevice::DestroyRenderTarget(RenderTargetHandle, std::string& error)
+    bool VulkanRenderDevice::DestroyRenderTarget(
+        RenderTargetHandle handle,
+        std::string& error
+    )
     {
-        return Unsupported(error, "DestroyRenderTarget");
+        error.clear();
+
+        if (!IsInitialized())
+        {
+            error = "Cannot destroy a render target before Vulkan device initialization.";
+            return false;
+        }
+
+        if (m_frameActive || m_submissionPending)
+        {
+            error = "Cannot destroy a render target while a frame is active or pending.";
+            return false;
+        }
+
+        return m_renderTargets.DestroyRenderTarget(handle, error);
     }
 
-    bool VulkanRenderDevice::IsRenderTargetValid(RenderTargetHandle) const noexcept
+    bool VulkanRenderDevice::IsRenderTargetValid(
+        RenderTargetHandle handle
+    ) const noexcept
     {
-        return false;
+        return IsInitialized() &&
+            m_renderTargets.IsRenderTargetValid(handle);
     }
 
-    std::optional<RenderTargetDesc> VulkanRenderDevice::GetRenderTargetDesc(RenderTargetHandle) const noexcept
+    std::optional<RenderTargetDesc>
+    VulkanRenderDevice::GetRenderTargetDesc(
+        RenderTargetHandle handle
+    ) const noexcept
     {
-        return std::nullopt;
+        if (!IsInitialized())
+        {
+            return std::nullopt;
+        }
+
+        return m_renderTargets.GetRenderTargetDesc(handle);
     }
 
     bool VulkanRenderDevice::BindRenderTarget(RenderTargetHandle, std::string& error)
