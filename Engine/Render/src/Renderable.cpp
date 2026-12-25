@@ -1,27 +1,10 @@
 #include <Katz/Render/Renderable.hpp>
-
-#include <cmath>
+#include <Katz/Render/RenderUniforms.hpp>
 
 namespace Katz::Render
 {
     namespace
     {
-        [[nodiscard]] bool IsFinite(const RenderVector3& value) noexcept
-        {
-            return std::isfinite(value.x) &&
-                   std::isfinite(value.y) &&
-                   std::isfinite(value.z);
-        }
-
-        [[nodiscard]] bool IsValidTransform(
-            const Transform3D& transform
-        ) noexcept
-        {
-            return IsFinite(transform.position) &&
-                   IsFinite(transform.rotationRadians) &&
-                   IsFinite(transform.scale);
-        }
-
         [[nodiscard]] bool ValidateRenderable(
             const IRenderDevice& device,
             const RenderableDesc& desc,
@@ -55,10 +38,36 @@ namespace Katz::Render
                 return false;
             }
 
-            if (!IsValidTransform(desc.transform))
+            if (!desc.transform.IsValid())
             {
                 error = "Renderable transform values must be finite.";
                 return false;
+            }
+
+            if (desc.objectUniformBuffer.has_value())
+            {
+                if (!desc.objectUniformBuffer->IsValid() ||
+                    !device.IsBufferValid(*desc.objectUniformBuffer))
+                {
+                    error = "Renderable references an invalid object uniform buffer.";
+                    return false;
+                }
+
+                const auto bufferDesc =
+                    device.GetBufferDesc(*desc.objectUniformBuffer);
+
+                constexpr std::uint64_t objectDataSize =
+                    static_cast<std::uint64_t>(sizeof(ObjectUniformData));
+
+                if (!bufferDesc.has_value() ||
+                    bufferDesc->usage != BufferUsage::Uniform ||
+                    desc.objectUniformBufferOffset > bufferDesc->sizeBytes ||
+                    objectDataSize >
+                        bufferDesc->sizeBytes - desc.objectUniformBufferOffset)
+                {
+                    error = "Renderable object uniform buffer has invalid usage or insufficient capacity.";
+                    return false;
+                }
             }
 
             const auto pipelineDesc =
@@ -136,7 +145,7 @@ namespace Katz::Render
             return false;
         }
 
-        if (!IsValidTransform(transform))
+        if (!transform.IsValid())
         {
             error = "Renderable transform values must be finite.";
             return false;
@@ -154,6 +163,20 @@ namespace Katz::Render
         {
             error = "Cannot draw an invalid renderable or one with stale resources.";
             return false;
+        }
+
+        if (m_desc.objectUniformBuffer.has_value())
+        {
+            if (!WriteObjectUniformBuffer(
+                *m_device,
+                *m_desc.objectUniformBuffer,
+                m_desc.objectUniformBufferOffset,
+                m_desc.transform,
+                error
+            ))
+            {
+                return false;
+            }
         }
 
         if (!m_desc.material.Bind(error))

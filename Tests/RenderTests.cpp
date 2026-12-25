@@ -2,6 +2,7 @@
 #include <Katz/Render/Material.hpp>
 #include <Katz/Render/Mesh.hpp>
 #include <Katz/Render/Renderable.hpp>
+#include <Katz/Render/RenderUniforms.hpp>
 #include <Katz/Render/RenderQueue.hpp>
 
 #include <array>
@@ -49,6 +50,8 @@ int main()
     using Katz::Render::MeshDesc;
     using Katz::Render::Renderable;
     using Katz::Render::RenderableDesc;
+    using Katz::Render::CameraUniformData;
+    using Katz::Render::ObjectUniformData;
     using Katz::Render::Transform3D;
     using Katz::Render::RenderQueue;
     using Katz::Render::PrimitiveTopology;
@@ -760,6 +763,19 @@ int main()
     ))
         return EXIT_FAILURE;
 
+    BufferDesc cameraUniformBufferDesc;
+    cameraUniformBufferDesc.sizeBytes = 128U;
+    cameraUniformBufferDesc.usage = BufferUsage::Uniform;
+
+    const auto cameraUniformBuffer =
+        device.CreateBuffer(cameraUniformBufferDesc);
+
+    if (!Check(
+        cameraUniformBuffer.Succeeded(),
+        "Camera uniform buffer creation should succeed."
+    ))
+        return EXIT_FAILURE;
+
     const auto descriptorSampledTexture =
         device.CreateTexture(textureDesc);
 
@@ -874,6 +890,12 @@ int main()
             DescriptorResourceType::Sampler,
             ShaderStageFlags::Fragment,
             2U
+        },
+        {
+            3U,
+            DescriptorResourceType::UniformBuffer,
+            ShaderStageFlags::Vertex | ShaderStageFlags::Fragment,
+            1U
         }
     };
 
@@ -891,7 +913,7 @@ int main()
 
     if (!Check(
         storedDescriptorLayout.has_value() &&
-        storedDescriptorLayout->bindings.size() == 3U,
+        storedDescriptorLayout->bindings.size() == 4U,
         "Descriptor layout descriptions should be retrievable."
     ))
         return EXIT_FAILURE;
@@ -966,6 +988,20 @@ int main()
             error
         ),
         "A valid uniform buffer descriptor write should succeed."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        device.WriteDescriptorBuffer(
+            descriptorSet.handle,
+            3U,
+            0U,
+            cameraUniformBuffer.handle,
+            0U,
+            sizeof(CameraUniformData),
+            error
+        ),
+        "A valid camera uniform descriptor write should succeed."
     ))
         return EXIT_FAILURE;
 
@@ -1079,6 +1115,12 @@ int main()
     if (!Check(
         !device.DestroyBuffer(descriptorUniformBuffer.handle, error),
         "A buffer referenced by a descriptor set must not be destroyed."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !device.DestroyBuffer(cameraUniformBuffer.handle, error),
+        "The camera buffer referenced by a descriptor set must not be destroyed."
     ))
         return EXIT_FAILURE;
 
@@ -1962,13 +2004,122 @@ int main()
     // Renderable creation, transform validation, and compatibility.
     Transform3D initialTransform;
     initialTransform.position = {1.0F, 2.0F, 3.0F};
-    initialTransform.rotationRadians = {0.0F, 0.5F, 0.0F};
+    initialTransform.rotation =
+        Katz::Math::Quaternion::FromEulerRadians({0.0F, 0.5F, 0.0F});
     initialTransform.scale = {1.0F, 1.0F, 1.0F};
+
+    // Camera and object uniform data preparation and upload.
+    Katz::Math::CameraDesc uploadCameraDesc;
+    uploadCameraDesc.transform.position = {2.0F, 3.0F, 4.0F};
+
+    const auto uploadCamera = Katz::Math::Camera::Create(
+        uploadCameraDesc,
+        error
+    );
+
+    if (!Check(
+        uploadCamera.has_value(),
+        "Camera for uniform upload tests should be valid."
+    ))
+        return EXIT_FAILURE;
+
+    CameraUniformData cameraUniformData{};
+
+    if (!Check(
+        BuildCameraUniformData(
+            *uploadCamera,
+            cameraUniformData,
+            error
+        ) &&
+        cameraUniformData.cameraPosition[0] == 2.0F &&
+        cameraUniformData.cameraPosition[1] == 3.0F &&
+        cameraUniformData.cameraPosition[2] == 4.0F &&
+        cameraUniformData.cameraPosition[3] == 1.0F,
+        "Camera uniform data should contain the view-projection matrix and world position."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        WriteCameraUniformBuffer(
+            device,
+            cameraUniformBuffer.handle,
+            0U,
+            *uploadCamera,
+            error
+        ),
+        "Camera uniform data should upload to a valid uniform buffer."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !WriteCameraUniformBuffer(
+            device,
+            cameraUniformBuffer.handle,
+            64U,
+            *uploadCamera,
+            error
+        ),
+        "Camera uniform uploads exceeding buffer capacity must fail."
+    ))
+        return EXIT_FAILURE;
+
+    ObjectUniformData objectUniformData{};
+
+    if (!Check(
+        BuildObjectUniformData(
+            initialTransform,
+            objectUniformData,
+            error
+        ) &&
+        objectUniformData.model[12] == 1.0F &&
+        objectUniformData.model[13] == 2.0F &&
+        objectUniformData.model[14] == 3.0F,
+        "Object uniform data should contain the model matrix."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        WriteObjectUniformBuffer(
+            device,
+            descriptorUniformBuffer.handle,
+            0U,
+            initialTransform,
+            error
+        ),
+        "Object uniform data should upload to a valid uniform buffer."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !WriteObjectUniformBuffer(
+            device,
+            reused.handle,
+            0U,
+            initialTransform,
+            error
+        ),
+        "Object uniform uploads must reject non-uniform buffers."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        !WriteObjectUniformBuffer(
+            device,
+            descriptorUniformBuffer.handle,
+            1U,
+            initialTransform,
+            error
+        ),
+        "Object uniform uploads exceeding buffer capacity must fail."
+    ))
+        return EXIT_FAILURE;
 
     RenderableDesc indexedRenderableDesc;
     indexedRenderableDesc.mesh = *indexedMesh;
     indexedRenderableDesc.material = *material;
     indexedRenderableDesc.transform = initialTransform;
+    indexedRenderableDesc.objectUniformBuffer =
+        descriptorUniformBuffer.handle;
 
     auto indexedRenderable =
         Renderable::Create(device, indexedRenderableDesc, error);
@@ -1976,6 +2127,33 @@ int main()
     if (!Check(
         indexedRenderable.has_value() && indexedRenderable->IsValid(),
         "A compatible indexed renderable should be created."
+    ))
+        return EXIT_FAILURE;
+
+    RenderableDesc invalidObjectBufferRenderableDesc =
+        indexedRenderableDesc;
+    invalidObjectBufferRenderableDesc.objectUniformBuffer = reused.handle;
+
+    if (!Check(
+        !Renderable::Create(
+            device,
+            invalidObjectBufferRenderableDesc,
+            error
+        ).has_value(),
+        "Renderable object uniform buffers must have uniform usage."
+    ))
+        return EXIT_FAILURE;
+
+    invalidObjectBufferRenderableDesc = indexedRenderableDesc;
+    invalidObjectBufferRenderableDesc.objectUniformBufferOffset = 1U;
+
+    if (!Check(
+        !Renderable::Create(
+            device,
+            invalidObjectBufferRenderableDesc,
+            error
+        ).has_value(),
+        "Renderable object uniform buffers must have sufficient capacity."
     ))
         return EXIT_FAILURE;
 
@@ -2026,7 +2204,7 @@ int main()
         indexedRenderable->GetDesc().transform.position.x == 1.0F &&
         indexedRenderable->GetDesc().transform.position.y == 2.0F &&
         indexedRenderable->GetDesc().transform.position.z == 3.0F &&
-        indexedRenderable->GetDesc().transform.rotationRadians.y == 0.5F &&
+        indexedRenderable->GetDesc().transform.rotation == initialTransform.rotation &&
         indexedRenderable->GetDesc().transform.scale.x == 1.0F,
         "Renderable transform values should be preserved."
     ))

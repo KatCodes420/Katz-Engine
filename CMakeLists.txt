@@ -30,6 +30,22 @@ function(katz_enable_warnings target)
     endif()
 endfunction()
 
+# Math
+add_library(katz_math
+    Engine/Math/src/Camera.cpp
+)
+
+add_library(Katz::Math ALIAS katz_math)
+
+target_include_directories(katz_math
+    PUBLIC
+        "${CMAKE_CURRENT_SOURCE_DIR}/Engine/Math/include"
+)
+
+target_compile_features(katz_math PUBLIC cxx_std_20)
+
+katz_enable_warnings(katz_math)
+
 # Core
 add_library(katz_core
     Engine/Core/src/Engine.cpp
@@ -114,6 +130,7 @@ add_library(katz_render
     Engine/Render/src/Material.cpp
     Engine/Render/src/Mesh.cpp
     Engine/Render/src/Renderable.cpp
+    Engine/Render/src/RenderUniforms.cpp
     Engine/Render/src/RenderQueue.cpp
 )
 
@@ -125,6 +142,7 @@ target_include_directories(katz_render
 )
 
 target_compile_features(katz_render PUBLIC cxx_std_20)
+target_link_libraries(katz_render PUBLIC Katz::Math)
 
 katz_enable_warnings(katz_render)
 
@@ -217,6 +235,21 @@ if(KATZ_BUILD_TESTS)
     add_test(
         NAME Katz.Assets.BatchStreaming
         COMMAND katz_asset_tests
+    )
+
+    add_executable(katz_math_tests
+        Tests/MathTests.cpp
+    )
+
+    target_link_libraries(katz_math_tests PRIVATE
+        Katz::Math
+    )
+
+    katz_enable_warnings(katz_math_tests)
+
+    add_test(
+        NAME Katz.Math.VectorQuaternionMatrix
+        COMMAND katz_math_tests
     )
 
     add_executable(katz_render_tests
