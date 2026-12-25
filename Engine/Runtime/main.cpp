@@ -56,9 +56,11 @@ namespace
         std::array<float, 16U> directionalLightViewProjection{};
         std::array<float, 4U> pointLightPositionRange{};
         std::array<std::array<float, 16U>, 6U> pointLightViewProjection{};
+        std::array<float, 16U> spotLightViewProjection{};
+        std::array<float, 4U> spotLightPositionRange{};
     };
 
-    static_assert(sizeof(PointShadowUniformData) == 464U);
+    static_assert(sizeof(PointShadowUniformData) == 544U);
 
     bool LoadSpirv(
         const std::filesystem::path& path,
@@ -821,6 +823,18 @@ int main()
         );
     }
 
+    Render::BufferDesc spotShadowCameraBufferDesc = shadowCameraBufferDesc;
+    const Render::BufferCreateResult spotShadowCameraBuffer =
+        renderDevice.CreateBuffer(spotShadowCameraBufferDesc);
+
+    if (!spotShadowCameraBuffer.Succeeded())
+    {
+        return setupFailure(
+            "Spotlight shadow camera buffer creation failed: " +
+            spotShadowCameraBuffer.error
+        );
+    }
+
     // Per-object model uniform buffer.
     Render::BufferDesc objectBufferDesc{};
     objectBufferDesc.sizeBytes = sizeof(Render::ObjectUniformData);
@@ -999,6 +1013,56 @@ int main()
         pointShadowRenderTargets[face] = faceTarget.handle;
     }
 
+    constexpr std::uint32_t spotShadowMapExtent = 1024U;
+
+    Render::TextureDesc spotShadowDepthDesc{};
+    spotShadowDepthDesc.width = spotShadowMapExtent;
+    spotShadowDepthDesc.height = spotShadowMapExtent;
+    spotShadowDepthDesc.format = Render::TextureFormat::Depth32_Float;
+
+    const Render::TextureCreateResult spotShadowDepthTexture =
+        renderDevice.CreateTexture(spotShadowDepthDesc);
+
+    if (!spotShadowDepthTexture.Succeeded())
+    {
+        return setupFailure(
+            "Spotlight shadow depth texture creation failed: " +
+            spotShadowDepthTexture.error
+        );
+    }
+
+    Render::TextureDesc spotShadowColorDesc{};
+    spotShadowColorDesc.width = spotShadowMapExtent;
+    spotShadowColorDesc.height = spotShadowMapExtent;
+    spotShadowColorDesc.format = Render::TextureFormat::RGBA8_UNorm;
+
+    const Render::TextureCreateResult spotShadowColorTexture =
+        renderDevice.CreateTexture(spotShadowColorDesc);
+
+    if (!spotShadowColorTexture.Succeeded())
+    {
+        return setupFailure(
+            "Spotlight shadow color texture creation failed: " +
+            spotShadowColorTexture.error
+        );
+    }
+
+    Render::RenderTargetDesc spotShadowTargetDesc{};
+    spotShadowTargetDesc.colorAttachment = spotShadowColorTexture.handle;
+    spotShadowTargetDesc.depthAttachment = spotShadowDepthTexture.handle;
+    spotShadowTargetDesc.sampledDepthAttachment = true;
+
+    const Render::RenderTargetCreateResult spotShadowRenderTarget =
+        renderDevice.CreateRenderTarget(spotShadowTargetDesc);
+
+    if (!spotShadowRenderTarget.Succeeded())
+    {
+        return setupFailure(
+            "Spotlight shadow render target creation failed: " +
+            spotShadowRenderTarget.error
+        );
+    }
+
     Render::LightingSettings lightingSettings{};
 
     // Three colored point lights around the central test cube.
@@ -1155,6 +1219,13 @@ int main()
         1U
     });
 
+    shadowTextureLayoutDesc.bindings.push_back({
+        8U,
+        Render::DescriptorResourceType::SampledTexture,
+        Render::ShaderStageFlags::Fragment,
+        1U
+    });
+
     const Render::DescriptorSetLayoutCreateResult shadowTextureLayout =
         renderDevice.CreateDescriptorSetLayout(shadowTextureLayoutDesc);
 
@@ -1238,7 +1309,18 @@ int main()
         pointShadowCameraSets[face] = faceCameraSet.handle;
     }
 
-    // Set 3 contains directional and point-light shadow matrices.
+    const Render::DescriptorSetCreateResult spotShadowCameraSet =
+        renderDevice.CreateDescriptorSet(uniformLayout.handle);
+
+    if (!spotShadowCameraSet.Succeeded())
+    {
+        return setupFailure(
+            "Spotlight shadow camera descriptor set creation failed: " +
+            spotShadowCameraSet.error
+        );
+    }
+
+    // Set 3 contains directional, point-light, and spotlight shadow data.
     const Render::DescriptorSetCreateResult shadowCameraFragmentSet =
         renderDevice.CreateDescriptorSet(shadowFragmentLayout.handle);
 
@@ -1365,6 +1447,21 @@ int main()
         }
     }
 
+    if (!renderDevice.WriteDescriptorBuffer(
+        spotShadowCameraSet.handle,
+        0U,
+        0U,
+        spotShadowCameraBuffer.handle,
+        0U,
+        sizeof(Render::CameraUniformData),
+        error
+    ))
+    {
+        return setupFailure(
+            "Spotlight camera descriptor write failed: " + error
+        );
+    }
+
     if (!renderDevice.WriteDescriptorTexture(
         shadowTextureSet.handle,
         0U,
@@ -1395,6 +1492,19 @@ int main()
         }
     }
 
+    if (!renderDevice.WriteDescriptorTexture(
+        shadowTextureSet.handle,
+        8U,
+        0U,
+        spotShadowDepthTexture.handle,
+        error
+    ))
+    {
+        return setupFailure(
+            "Spotlight depth texture descriptor write failed: " + error
+        );
+    }
+
     if (!renderDevice.WriteDescriptorSampler(
         shadowTextureSet.handle,
         7U,
@@ -1411,6 +1521,7 @@ int main()
         !renderDevice.IsDescriptorSetComplete(environmentObjectSet.handle) ||
         !renderDevice.IsDescriptorSetComplete(lightingSet.handle) ||
         !renderDevice.IsDescriptorSetComplete(shadowCameraSet.handle) ||
+        !renderDevice.IsDescriptorSetComplete(spotShadowCameraSet.handle) ||
         !renderDevice.IsDescriptorSetComplete(shadowCameraFragmentSet.handle) ||
         !renderDevice.IsDescriptorSetComplete(shadowTextureSet.handle))
     {
@@ -1614,6 +1725,46 @@ int main()
         );
     }
 
+    Render::MaterialDesc spotShadowCubeMaterialDesc{};
+    spotShadowCubeMaterialDesc.pipeline = shadowPipeline.handle;
+    spotShadowCubeMaterialDesc.descriptorSets = {
+        spotShadowCameraSet.handle,
+        objectSet.handle
+    };
+
+    auto spotShadowCubeMaterial = Render::Material::Create(
+        renderDevice,
+        spotShadowCubeMaterialDesc,
+        error
+    );
+
+    if (!spotShadowCubeMaterial.has_value())
+    {
+        return setupFailure(
+            "Spotlight cube material creation failed: " + error
+        );
+    }
+
+    Render::MaterialDesc spotShadowEnvironmentMaterialDesc{};
+    spotShadowEnvironmentMaterialDesc.pipeline = shadowPipeline.handle;
+    spotShadowEnvironmentMaterialDesc.descriptorSets = {
+        spotShadowCameraSet.handle,
+        environmentObjectSet.handle
+    };
+
+    auto spotShadowEnvironmentMaterial = Render::Material::Create(
+        renderDevice,
+        spotShadowEnvironmentMaterialDesc,
+        error
+    );
+
+    if (!spotShadowEnvironmentMaterial.has_value())
+    {
+        return setupFailure(
+            "Spotlight environment material creation failed: " + error
+        );
+    }
+
     // Every point-shadow face has its own camera descriptor set and
     // matching depth-only materials.
     std::array<std::optional<Render::Material>, pointShadowFaceCount>
@@ -1781,6 +1932,58 @@ int main()
     {
         return setupFailure(
             "Shadow environment renderable creation failed: " + error
+        );
+    }
+
+    Render::RenderableDesc spotShadowCubeRenderableDesc =
+        shadowCubeRenderableDesc;
+    spotShadowCubeRenderableDesc.material = *spotShadowCubeMaterial;
+
+    auto spotShadowCube = Render::Renderable::Create(
+        renderDevice,
+        spotShadowCubeRenderableDesc,
+        error
+    );
+
+    if (!spotShadowCube.has_value())
+    {
+        return setupFailure(
+            "Spotlight shadow cube renderable creation failed: " + error
+        );
+    }
+
+    Render::RenderableDesc spotShadowEnvironmentRenderableDesc =
+        shadowEnvironmentRenderableDesc;
+    spotShadowEnvironmentRenderableDesc.material =
+        *spotShadowEnvironmentMaterial;
+
+    auto spotShadowEnvironment = Render::Renderable::Create(
+        renderDevice,
+        spotShadowEnvironmentRenderableDesc,
+        error
+    );
+
+    if (!spotShadowEnvironment.has_value())
+    {
+        return setupFailure(
+            "Spotlight shadow environment renderable creation failed: " +
+            error
+        );
+    }
+
+    Render::Scene spotShadowScene(renderDevice);
+
+    if (!spotShadowScene.Submit(*spotShadowCube, error))
+    {
+        return setupFailure(
+            "Submitting spotlight shadow cube failed: " + error
+        );
+    }
+
+    if (!spotShadowScene.Submit(*spotShadowEnvironment, error))
+    {
+        return setupFailure(
+            "Submitting spotlight shadow environment failed: " + error
         );
     }
 
@@ -2028,7 +2231,55 @@ int main()
         pointShadowCameras[face].emplace(*faceCamera);
     }
 
-    // Upload all seven matrices used by the visible scene:
+    const auto& spotLight = lightingSettings.spotLights[0];
+    const Math::Vector3 spotDirectionInput = spotLight.direction;
+
+    if (Math::LengthSquared(spotDirectionInput) <= 1.0e-8F)
+    {
+        return setupFailure("Spotlight shadow direction is invalid.");
+    }
+
+    const Math::Vector3 spotDirection = Math::Normalize(spotDirectionInput);
+    const float spotPitch = std::asin(
+        std::clamp(spotDirection.y, -1.0F, 1.0F)
+    );
+    const float spotYaw = std::atan2(
+        -spotDirection.x,
+        -spotDirection.z
+    );
+
+    Math::CameraDesc spotShadowCameraDesc{};
+    spotShadowCameraDesc.transform.position = spotLight.position;
+    spotShadowCameraDesc.transform.rotation =
+        Math::Quaternion::FromEulerRadians({
+            spotPitch,
+            spotYaw,
+            0.0F
+        });
+    spotShadowCameraDesc.projectionType =
+        Math::CameraProjectionType::Perspective;
+    spotShadowCameraDesc.verticalFovRadians = std::clamp(
+        spotLight.outerConeAngleRadians * 2.0F,
+        0.1F,
+        3.0F
+    );
+    spotShadowCameraDesc.aspectRatio = 1.0F;
+    spotShadowCameraDesc.nearPlane = 0.1F;
+    spotShadowCameraDesc.farPlane = spotLight.range;
+
+    auto spotShadowCamera = Math::Camera::Create(
+        spotShadowCameraDesc,
+        error
+    );
+
+    if (!spotShadowCamera.has_value())
+    {
+        return setupFailure(
+            "Spotlight shadow camera creation failed: " + error
+        );
+    }
+
+    // Upload all directional, point-light, and spotlight shadow matrices:
     // one directional matrix and six point-light face matrices.
     PointShadowUniformData pointShadowUniform{};
     pointShadowUniform.directionalLightViewProjection =
@@ -2046,6 +2297,15 @@ int main()
         pointShadowUniform.pointLightViewProjection[face] =
             pointShadowCameras[face]->GetViewProjectionMatrix().Data();
     }
+
+    pointShadowUniform.spotLightViewProjection =
+        spotShadowCamera->GetViewProjectionMatrix().Data();
+    pointShadowUniform.spotLightPositionRange = {
+        spotLight.position.x,
+        spotLight.position.y,
+        spotLight.position.z,
+        spotLight.range
+    };
 
     if (!renderDevice.WriteBuffer(
         pointShadowDataBuffer.handle,
@@ -2117,6 +2377,26 @@ int main()
     shadowFrameDesc.clearColorEnabled = false;
     shadowFrameDesc.clearDepthEnabled = true;
     shadowFrameDesc.depthClearValue = 1.0F;
+
+    Render::FrameRenderDesc spotShadowFrameDesc{};
+    spotShadowFrameDesc.renderTarget = spotShadowRenderTarget.handle;
+    spotShadowFrameDesc.viewport = {
+        0.0F,
+        0.0F,
+        static_cast<float>(spotShadowMapExtent),
+        static_cast<float>(spotShadowMapExtent),
+        0.0F,
+        1.0F
+    };
+    spotShadowFrameDesc.scissor = {
+        0,
+        0,
+        spotShadowMapExtent,
+        spotShadowMapExtent
+    };
+    spotShadowFrameDesc.clearColorEnabled = false;
+    spotShadowFrameDesc.clearDepthEnabled = true;
+    spotShadowFrameDesc.depthClearValue = 1.0F;
 
     std::array<Render::FrameRenderDesc, pointShadowFaceCount>
         pointShadowFrameDescs{};
@@ -2340,7 +2620,8 @@ int main()
             );
 
         if (!cube->SetTransform(rotatingCubeTransform, error) ||
-            !shadowCube->SetTransform(rotatingCubeTransform, error))
+            !shadowCube->SetTransform(rotatingCubeTransform, error) ||
+            !spotShadowCube->SetTransform(rotatingCubeTransform, error))
         {
             Core::LogError(
                 "Cube or directional shadow transform update failed: " + error
@@ -2372,7 +2653,7 @@ int main()
 
         std::array<
             Render::FrameRenderPass,
-            pointShadowFaceCount + 2U
+            pointShadowFaceCount + 3U
         > renderPasses{};
 
         for (std::size_t face = 0U; face < pointShadowFaceCount; ++face)
@@ -2395,6 +2676,14 @@ int main()
         };
 
         renderPasses[pointShadowFaceCount + 1U] = {
+            &spotShadowScene,
+            &*spotShadowCamera,
+            spotShadowFrameDesc,
+            spotShadowCameraBuffer.handle,
+            0U
+        };
+
+        renderPasses[pointShadowFaceCount + 2U] = {
             &scene,
             &*camera,
             frameDesc,
