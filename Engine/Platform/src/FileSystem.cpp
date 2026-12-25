@@ -432,7 +432,8 @@ namespace Katz::Platform
             return {false, {}, "Unable to open file for reading."};
         }
 
-        std::string content(
+        std::string content;
+        content.assign(
             std::istreambuf_iterator<char>(input),
             std::istreambuf_iterator<char>()
         );

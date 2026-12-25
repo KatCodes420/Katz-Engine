@@ -121,7 +121,7 @@ if(KATZ_BUILD_TESTS)
         Tests/CoreTests.cpp
     )
 
-    target_link_libraries(katz_core_tests PRIVATE Katz::Core)
+    target_link_libraries(katz_core_tests PRIVATE Katz::Core Katz::Platform)
     katz_enable_warnings(katz_core_tests)
 
     add_test(
