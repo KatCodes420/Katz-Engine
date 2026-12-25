@@ -16,6 +16,7 @@ option(KATZ_BUILD_TESTS "Build Katz Engine tests" ON)
 option(KATZ_ENABLE_VULKAN "Build the Vulkan backend foundation" ON)
 
 find_package(Threads REQUIRED)
+find_package(glfw3 3.3 REQUIRED CONFIG)
 
 if(KATZ_ENABLE_VULKAN)
     find_package(Vulkan REQUIRED)
@@ -75,6 +76,7 @@ add_library(katz_platform
     Engine/Platform/src/SystemInfo.cpp
     Engine/Platform/src/Directories.cpp
     Engine/Platform/src/FileSystem.cpp
+    Engine/Platform/src/Window.cpp
 )
 
 add_library(Katz::Platform ALIAS katz_platform)
@@ -84,7 +86,7 @@ target_include_directories(katz_platform PUBLIC
 )
 
 target_compile_features(katz_platform PUBLIC cxx_std_20)
-target_link_libraries(katz_platform PUBLIC Threads::Threads)
+target_link_libraries(katz_platform PUBLIC Threads::Threads glfw)
 katz_enable_warnings(katz_platform)
 
 # Resources
@@ -241,6 +243,26 @@ if(KATZ_BUILD_TESTS)
     add_test(
         NAME Katz.Core.Lifecycle
         COMMAND katz_core_tests
+    )
+
+    add_executable(katz_platform_window_tests
+        Tests/PlatformWindowTests.cpp
+    )
+
+    target_link_libraries(katz_platform_window_tests PRIVATE
+        Katz::Platform
+    )
+
+    katz_enable_warnings(katz_platform_window_tests)
+
+    add_test(
+        NAME Katz.Platform.WindowAndInput
+        COMMAND katz_platform_window_tests
+    )
+
+    set_tests_properties(
+        Katz.Platform.WindowAndInput
+        PROPERTIES SKIP_RETURN_CODE 77
     )
 
     add_executable(katz_resource_tests
