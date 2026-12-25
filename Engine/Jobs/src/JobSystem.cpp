@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <utility>
+#include <unordered_set>
 
 namespace Katz::Jobs
 {
@@ -182,7 +183,11 @@ namespace Katz::Jobs
                 );
             }
 
-            // Validate every dependency before modifying scheduler state.
+            // Validate dependencies and reject duplicates before
+            // modifying scheduler state.
+            std::unordered_set<const Detail::JobState*> uniqueDependencies;
+            uniqueDependencies.reserve(dependencies.size());
+
             for (const JobHandle& dependency : dependencies)
             {
                 if (!dependency.m_state)
@@ -196,6 +201,15 @@ namespace Katz::Jobs
                 {
                     throw std::invalid_argument(
                         "A job dependency belongs to another JobSystem."
+                    );
+                }
+
+                if (!uniqueDependencies.insert(
+                    dependency.m_state.get()
+                ).second)
+                {
+                    throw std::invalid_argument(
+                        "Duplicate job dependencies are not allowed."
                     );
                 }
             }
@@ -275,20 +289,21 @@ namespace Katz::Jobs
             }
 
             {
-                const std::lock_guard<std::mutex> lock(
-                    task->state->completionMutex
-                );
-
-                task->state->failure = failure;
-            }
-
-            {
                 const std::lock_guard<std::mutex> lock(m_mutex);
 
-                task->state->completed.store(
-                    true,
-                    std::memory_order_release
-                );
+                {
+                    // Protect the condition-variable predicate with
+                    // the same mutex used by JobHandle::Wait().
+                    const std::lock_guard<std::mutex> completionLock(
+                        task->state->completionMutex
+                    );
+
+                    task->state->failure = failure;
+                    task->state->completed.store(
+                        true,
+                        std::memory_order_release
+                    );
+                }
 
                 // Make dependent tasks ready when their last prerequisite
                 // finishes. A failed prerequisite still counts as complete;

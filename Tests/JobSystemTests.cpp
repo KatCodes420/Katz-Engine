@@ -144,6 +144,32 @@ int main()
     ))
         return EXIT_FAILURE;
 
+    // Duplicate dependencies must be rejected.
+    auto duplicateParent = jobs.Submit([] {});
+    bool duplicateDependencyRejected = false;
+
+    try
+    {
+        auto invalidDuplicate = jobs.SubmitAfter(
+            {duplicateParent.Handle(), duplicateParent.Handle()},
+            [] {}
+        );
+
+        static_cast<void>(invalidDuplicate);
+    }
+    catch (const std::invalid_argument&)
+    {
+        duplicateDependencyRejected = true;
+    }
+
+    duplicateParent.Get();
+
+    if (!Check(
+        duplicateDependencyRejected,
+        "Duplicate dependencies must be rejected."
+    ))
+        return EXIT_FAILURE;
+
     // Exception propagation through the future.
     auto failingJob = jobs.Submit(
         []
@@ -269,6 +295,26 @@ int main()
         "Dependencies from another job system must be rejected."
     ))
         return EXIT_FAILURE;
+
+    // Repeatedly verify that JobHandle::Wait wakes correctly.
+    for (int index = 0; index < 500; ++index)
+    {
+        auto waitJob = jobs.Submit([] { return 123; });
+
+        waitJob.Handle().Wait();
+
+        if (!Check(
+            waitJob.IsReady(),
+            "JobHandle::Wait should return after task completion."
+        ))
+            return EXIT_FAILURE;
+
+        if (!Check(
+            waitJob.Get() == 123,
+            "A waited job should preserve its result."
+        ))
+            return EXIT_FAILURE;
+    }
 
     // WaitIdle should include all accepted dependent jobs.
     jobs.WaitIdle();
