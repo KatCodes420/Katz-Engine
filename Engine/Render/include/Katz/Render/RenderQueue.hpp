@@ -8,8 +8,8 @@
 
 namespace Katz::Render
 {
-    // A non-owning submission queue. Renderables are stored as lightweight
-    // wrapper copies and remain owned by their respective render resources.
+    // A non-owning submission queue. Each submitted Renderable must remain
+    // alive until its entry is cleared or the queue is destroyed.
     class RenderQueue final
     {
     public:
@@ -36,6 +36,6 @@ namespace Katz::Render
 
     private:
         IRenderDevice* m_device{nullptr};
-        std::vector<Renderable> m_renderables;
+        std::vector<const Renderable*> m_renderables;
     };
 }

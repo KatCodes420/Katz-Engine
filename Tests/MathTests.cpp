@@ -340,6 +340,95 @@ int main()
     ))
         return EXIT_FAILURE;
 
-    std::cout << "[PASS] Math vector, quaternion, transform and matrix tests.\n";
+    // Delta-time-aware camera movement and look controls.
+    Katz::Math::CameraDesc controlledCameraDesc{};
+    auto controlledCamera = Katz::Math::Camera::Create(
+        controlledCameraDesc,
+        cameraError
+    );
+
+    if (!Check(
+        controlledCamera.has_value(),
+        "Camera controller test camera should be valid."
+    ))
+        return EXIT_FAILURE;
+
+    Katz::Math::CameraControllerSettings controllerSettings{};
+    controllerSettings.movementSpeed = 2.0F;
+    controllerSettings.lookSensitivity = 0.1F;
+    controllerSettings.maximumPitchRadians = 1.4F;
+    controllerSettings.maximumDeltaSeconds = 0.25F;
+
+    Katz::Math::CameraController cameraController(controllerSettings);
+
+    if (!Check(
+        cameraController.IsValid(),
+        "Camera controller should accept valid settings."
+    ))
+        return EXIT_FAILURE;
+
+    Katz::Math::CameraControllerInput forwardInput{};
+    forwardInput.movement.z = 1.0F;
+
+    if (!Check(
+        cameraController.Update(
+            *controlledCamera,
+            forwardInput,
+            0.25F,
+            cameraError
+        ) &&
+        NearlyEqual(controlledCamera->GetPosition().z, -0.5F),
+        "Camera forward movement should scale with delta time."
+    ))
+        return EXIT_FAILURE;
+
+    if (!Check(
+        cameraController.Update(
+            *controlledCamera,
+            forwardInput,
+            1.0F,
+            cameraError
+        ) &&
+        NearlyEqual(controlledCamera->GetPosition().z, -1.0F),
+        "Camera movement should clamp unusually long frame deltas."
+    ))
+        return EXIT_FAILURE;
+
+    Katz::Math::CameraControllerInput lookInput{};
+    lookInput.lookDeltaX = -1.0F;
+    lookInput.lookDeltaY = -1.0F;
+
+    if (!Check(
+        cameraController.Update(
+            *controlledCamera,
+            lookInput,
+            0.0F,
+            cameraError
+        ) &&
+        controlledCamera->GetForward().x < -0.05F &&
+        controlledCamera->GetForward().y > 0.05F,
+        "Camera look input should apply yaw and pitch without frame-time scaling."
+    ))
+        return EXIT_FAILURE;
+
+    const Katz::Math::Transform3D transformBeforeInvalidDelta =
+        controlledCamera->GetDesc().transform;
+
+    if (!Check(
+        !cameraController.Update(
+            *controlledCamera,
+            forwardInput,
+            -0.1F,
+            cameraError
+        ) &&
+        controlledCamera->GetDesc().transform.position ==
+            transformBeforeInvalidDelta.position &&
+        controlledCamera->GetDesc().transform.rotation ==
+            transformBeforeInvalidDelta.rotation,
+        "Negative camera delta time must be rejected without changing the camera."
+    ))
+        return EXIT_FAILURE;
+
+    std::cout << "[PASS] Math vector, quaternion, transform, camera and matrix tests.\n";
     return EXIT_SUCCESS;
 }

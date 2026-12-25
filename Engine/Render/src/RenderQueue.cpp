@@ -36,7 +36,7 @@ namespace Katz::Render
 
         try
         {
-            m_renderables.push_back(renderable);
+            m_renderables.push_back(&renderable);
         }
         catch (const std::exception& exception)
         {
@@ -59,24 +59,30 @@ namespace Katz::Render
         }
 
         // Preflight every entry before recording any draw commands.
-        for (const Renderable& renderable : m_renderables)
+        for (const Renderable* renderable : m_renderables)
         {
-            if (!renderable.IsCompatibleWith(*m_device))
+            if (renderable == nullptr)
+            {
+                error = "Render queue contains a null renderable reference.";
+                return false;
+            }
+
+            if (!renderable->IsCompatibleWith(*m_device))
             {
                 error = "Render queue contains a renderable from another device.";
                 return false;
             }
 
-            if (!renderable.IsValid())
+            if (!renderable->IsValid())
             {
                 error = "Render queue contains an invalid renderable.";
                 return false;
             }
         }
 
-        for (const Renderable& renderable : m_renderables)
+        for (const Renderable* renderable : m_renderables)
         {
-            if (!renderable.Draw(error))
+            if (!renderable->Draw(error))
             {
                 return false;
             }

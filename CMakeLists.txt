@@ -39,6 +39,7 @@ endfunction()
 # Math
 add_library(katz_math
     Engine/Math/src/Camera.cpp
+    Engine/Math/src/CameraController.cpp
 )
 
 add_library(Katz::Math ALIAS katz_math)

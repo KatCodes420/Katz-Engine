@@ -139,6 +139,23 @@ int main()
     ))
         return EXIT_FAILURE;
 
+    const double frameDelta = clock.Tick();
+
+    if (!Check(
+        frameDelta >= 0.0 &&
+        clock.DeltaSeconds() == frameDelta,
+        "Clock Tick should expose a non-negative frame delta."
+    ))
+        return EXIT_FAILURE;
+
+    clock.Reset();
+
+    if (!Check(
+        clock.DeltaSeconds() == 0.0,
+        "Clock reset should clear the previous frame delta."
+    ))
+        return EXIT_FAILURE;
+
     // Logger filtering
     Katz::Core::SetLogLevel(LogLevel::Warning);
 

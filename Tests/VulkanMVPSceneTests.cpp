@@ -1,4 +1,5 @@
 #include <Katz/Math/Camera.hpp>
+#include <Katz/Math/CameraController.hpp>
 #include <Katz/Render/FrameRenderer.hpp>
 #include <Katz/Render/Material.hpp>
 #include <Katz/Render/Mesh.hpp>
@@ -536,7 +537,7 @@ int main()
     renderableDescA.transform = transformA;
     renderableDescA.objectUniformBuffer = objectBufferA.handle;
 
-    const auto renderableA = Renderable::Create(
+    auto renderableA = Renderable::Create(
         device,
         renderableDescA,
         error
@@ -563,7 +564,7 @@ int main()
     renderableDescB.transform = transformB;
     renderableDescB.objectUniformBuffer = objectBufferB.handle;
 
-    const auto renderableB = Renderable::Create(
+    auto renderableB = Renderable::Create(
         device,
         renderableDescB,
         error
@@ -611,7 +612,7 @@ int main()
     cameraDesc.nearPlane = 0.1F;
     cameraDesc.farPlane = 100.0F;
 
-    const auto camera = Katz::Math::Camera::Create(
+    auto camera = Katz::Math::Camera::Create(
         cameraDesc,
         error
     );
@@ -833,12 +834,192 @@ int main()
         return EXIT_FAILURE;
     }
 
+
+    // Re-scan the current readback to measure object positions in later frames.
+    struct PixelSummary final
+    {
+        std::size_t count{0U};
+        std::uint32_t minX{0U};
+        std::uint32_t maxX{0U};
+        std::uint64_t sumX{0U};
+
+        [[nodiscard]] float CenterX() const noexcept
+        {
+            return count == 0U
+                ? 0.0F
+                : static_cast<float>(sumX) /
+                    static_cast<float>(count);
+        }
+    };
+
+    const auto summarizeColor = [&](bool findRed)
+    {
+        PixelSummary summary{};
+        summary.minX = targetWidth;
+
+        for (std::uint32_t y = 0U; y < targetHeight; ++y)
+        {
+            for (std::uint32_t x = 0U; x < targetWidth; ++x)
+            {
+                const std::size_t offset =
+                    (
+                        static_cast<std::size_t>(y) *
+                        static_cast<std::size_t>(targetWidth) +
+                        static_cast<std::size_t>(x)
+                    ) * 4U;
+
+                const unsigned int r = channel(offset, 0U);
+                const unsigned int g = channel(offset, 1U);
+                const unsigned int b = channel(offset, 2U);
+                const unsigned int a = channel(offset, 3U);
+
+                const bool matches = findRed
+                    ? (r >= 245U && g <= 10U && b <= 10U && a >= 245U)
+                    : (g >= 245U && r <= 10U && b <= 10U && a >= 245U);
+
+                if (matches)
+                {
+                    ++summary.count;
+                    summary.minX = std::min(summary.minX, x);
+                    summary.maxX = std::max(summary.maxX, x);
+                    summary.sumX += static_cast<std::uint64_t>(x);
+                }
+            }
+        }
+
+        return summary;
+    };
+
+    // Frame two: move the camera right by half a world unit.
+    // Both objects should consequently shift left in screen space.
+    const Katz::Math::CameraController cameraController{};
+    Katz::Math::CameraControllerInput cameraInput{};
+    cameraInput.movement.x = 1.0F;
+
+    KATZ_REQUIRE_OPERATION(
+        cameraController.Update(
+            *camera,
+            cameraInput,
+            0.1F,
+            error
+        ),
+        "Camera controller should update the MVP camera."
+    );
+
+    KATZ_REQUIRE_OPERATION(
+        frameRenderer->Render(
+            scene,
+            *camera,
+            frameDesc,
+            error
+        ),
+        "MVP scene should render after camera movement."
+    );
+
+    KATZ_REQUIRE_OPERATION(
+        device.ReadTexture(
+            colorTexture.handle,
+            std::span<std::byte>(renderedPixels),
+            error
+        ),
+        "Camera-moved MVP frame readback should succeed."
+    );
+
+    const PixelSummary cameraRed = summarizeColor(true);
+    const PixelSummary cameraGreen = summarizeColor(false);
+
+    if (!Check(
+        cameraRed.count >= 20U &&
+        cameraGreen.count >= 10U &&
+        cameraRed.CenterX() < redCenterX - 2.0F &&
+        cameraGreen.CenterX() < greenCenterX - 2.0F,
+        "Moving the camera right should shift both objects left on screen."
+    ))
+    {
+        std::cerr
+            << "Initial centers: red=" << redCenterX
+            << ", green=" << greenCenterX << '\n'
+            << "Camera-moved centers: red=" << cameraRed.CenterX()
+            << ", green=" << cameraGreen.CenterX() << '\n';
+
+        return EXIT_FAILURE;
+    }
+
+    // Frame three: move only the red renderable to the right.
+    // The scene queue must observe the updated original Renderable.
+    Katz::Math::Transform3D movedTransformA = transformA;
+    movedTransformA.position.x += 0.5F;
+
+    KATZ_REQUIRE_OPERATION(
+        renderableA->SetTransform(movedTransformA, error),
+        "The first MVP renderable transform should be updateable."
+    );
+
+    KATZ_REQUIRE_OPERATION(
+        frameRenderer->Render(
+            scene,
+            *camera,
+            frameDesc,
+            error
+        ),
+        "MVP scene should render after an object transform update."
+    );
+
+    KATZ_REQUIRE_OPERATION(
+        device.ReadTexture(
+            colorTexture.handle,
+            std::span<std::byte>(renderedPixels),
+            error
+        ),
+        "Object-moved MVP frame readback should succeed."
+    );
+
+    const PixelSummary objectRed = summarizeColor(true);
+    const PixelSummary objectGreen = summarizeColor(false);
+
+    if (!Check(
+        objectRed.count >= 20U &&
+        objectGreen.count >= 10U &&
+        objectRed.CenterX() > cameraRed.CenterX() + 3.0F &&
+        objectGreen.CenterX() > cameraGreen.CenterX() - 1.0F &&
+        objectGreen.CenterX() < cameraGreen.CenterX() + 1.0F,
+        "Updating one renderable should move only that object's screen position."
+    ))
+    {
+        std::cerr
+            << "Camera-moved centers: red=" << cameraRed.CenterX()
+            << ", green=" << cameraGreen.CenterX() << '\n'
+            << "Object-moved centers: red=" << objectRed.CenterX()
+            << ", green=" << objectGreen.CenterX() << '\n';
+
+        return EXIT_FAILURE;
+    }
+
+    const RenderFrameStats updatedFrameStats = device.GetLastFrameStats();
+
+    if (!Check(
+        updatedFrameStats.drawCallCount == 2U &&
+        updatedFrameStats.clearCallCount == 2U,
+        "Updated MVP scene frame should still contain two draws and two clears."
+    ))
+    {
+        std::cerr
+            << "draws=" << updatedFrameStats.drawCallCount
+            << ", clears=" << updatedFrameStats.clearCallCount << '\n';
+
+        return EXIT_FAILURE;
+    }
+
     std::cout
-        << "[PASS] Vulkan MVP scene rendered two transformed objects.\n"
+        << "[PASS] Vulkan MVP scene rendered three frames with live camera/object updates.\n"
         << "       Red pixels: " << redPixelCount
         << ", center X: " << redCenterX << '\n'
         << "       Green pixels: " << greenPixelCount
-        << ", center X: " << greenCenterX << '\n';
+        << ", initial center X: " << greenCenterX << '\n'
+        << "       After camera move: red X=" << cameraRed.CenterX()
+        << ", green X=" << cameraGreen.CenterX() << '\n'
+        << "       After object move: red X=" << objectRed.CenterX()
+        << ", green X=" << objectGreen.CenterX() << '\n';
 
     // Release non-owning scene references before their resources.
     scene.Clear();
