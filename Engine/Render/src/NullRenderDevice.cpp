@@ -629,6 +629,30 @@ namespace Katz::Render
         return true;
     }
 
+    bool NullRenderDevice::AbortFrame(std::string& error)
+    {
+        error.clear();
+
+        if (!m_initialized)
+        {
+            error = "Cannot abort a frame before initialization.";
+            return false;
+        }
+
+        // Idempotent: there is nothing to discard if no frame is active.
+        if (!m_frameActive)
+        {
+            return true;
+        }
+
+        m_recordingCommands.clear();
+        m_recordingStats = {};
+        m_frameActive = false;
+        ResetCommandState();
+
+        return true;
+    }
+
     std::uint64_t NullRenderDevice::FrameIndex() const noexcept
     {
         return m_frameIndex;

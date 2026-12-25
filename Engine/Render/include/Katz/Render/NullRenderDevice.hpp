@@ -31,6 +31,8 @@ namespace Katz::Render
 
         bool EndFrame(std::string& error) override;
 
+        bool AbortFrame(std::string& error) override;
+
         [[nodiscard]] std::uint64_t FrameIndex() const noexcept override;
 
         [[nodiscard]] RenderFrameStats GetLastFrameStats() const noexcept override;

@@ -132,6 +132,8 @@ add_library(katz_render
     Engine/Render/src/Renderable.cpp
     Engine/Render/src/RenderUniforms.cpp
     Engine/Render/src/RenderQueue.cpp
+    Engine/Render/src/Scene.cpp
+    Engine/Render/src/FrameRenderer.cpp
 )
 
 add_library(Katz::Render ALIAS katz_render)
@@ -267,4 +269,21 @@ if(KATZ_BUILD_TESTS)
         NAME Katz.Render.NullDevice
         COMMAND katz_render_tests
     )
+
+    add_executable(katz_frame_renderer_tests
+        Tests/FrameRendererTests.cpp
+    )
+
+    target_link_libraries(katz_frame_renderer_tests
+        PRIVATE
+            Katz::Render
+    )
+
+    katz_enable_warnings(katz_frame_renderer_tests)
+
+    add_test(
+        NAME Katz.Render.SceneAndFrameRendering
+        COMMAND katz_frame_renderer_tests
+    )
+
 endif()

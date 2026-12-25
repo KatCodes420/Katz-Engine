@@ -28,6 +28,9 @@ namespace Katz::Render
 
         virtual bool EndFrame(std::string& error) = 0;
 
+        // Discards an active frame. Calling while no frame is active is safe.
+        virtual bool AbortFrame(std::string& error) = 0;
+
         [[nodiscard]] virtual std::uint64_t FrameIndex() const noexcept = 0;
 
         [[nodiscard]] virtual RenderFrameStats GetLastFrameStats() const noexcept = 0;
