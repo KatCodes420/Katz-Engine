@@ -566,6 +566,7 @@ namespace Katz::Render
 
     void VulkanContext::Shutdown() noexcept
     {
+        std::lock_guard<std::mutex> queueLock(m_graphicsQueueMutex);
         if (m_device != VK_NULL_HANDLE)
         {
             (void)vkDeviceWaitIdle(m_device);
@@ -653,4 +654,146 @@ namespace Katz::Render
     {
         return m_physicalDeviceProperties;
     }
+
+    bool VulkanContext::Submit(
+        std::span<const VkCommandBuffer> commandBuffers,
+        std::span<const VkSemaphore> waitSemaphores,
+        std::span<const VkPipelineStageFlags> waitStageMasks,
+        std::span<const VkSemaphore> signalSemaphores,
+        VkFence fence,
+        std::string& error
+    )
+    {
+        error.clear();
+
+        if (!IsInitialized())
+        {
+            error = "Cannot submit work through an uninitialized Vulkan context.";
+            return false;
+        }
+
+        if (commandBuffers.empty())
+        {
+            error = "Queue submission requires at least one command buffer.";
+            return false;
+        }
+
+        if (waitSemaphores.size() != waitStageMasks.size())
+        {
+            error = "Wait semaphore and pipeline stage counts must match.";
+            return false;
+        }
+
+        constexpr std::size_t maxCount =
+            static_cast<std::size_t>(
+                std::numeric_limits<std::uint32_t>::max()
+            );
+
+        if (commandBuffers.size() > maxCount ||
+            waitSemaphores.size() > maxCount ||
+            signalSemaphores.size() > maxCount)
+        {
+            error = "Queue submission contains too many Vulkan objects.";
+            return false;
+        }
+
+        for (VkCommandBuffer commandBuffer : commandBuffers)
+        {
+            if (commandBuffer == VK_NULL_HANDLE)
+            {
+                error = "Queue submission contains a null command buffer.";
+                return false;
+            }
+        }
+
+        for (std::size_t index = 0U;
+             index < waitSemaphores.size();
+             ++index)
+        {
+            if (waitSemaphores[index] == VK_NULL_HANDLE ||
+                waitStageMasks[index] == 0U)
+            {
+                error = "Queue submission contains an invalid wait semaphore or stage mask.";
+                return false;
+            }
+        }
+
+        for (VkSemaphore semaphore : signalSemaphores)
+        {
+            if (semaphore == VK_NULL_HANDLE)
+            {
+                error = "Queue submission contains a null signal semaphore.";
+                return false;
+            }
+        }
+
+        VkSubmitInfo submitInfo{};
+        submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+        submitInfo.waitSemaphoreCount =
+            static_cast<std::uint32_t>(waitSemaphores.size());
+        submitInfo.pWaitSemaphores =
+            waitSemaphores.empty() ? nullptr : waitSemaphores.data();
+        submitInfo.pWaitDstStageMask =
+            waitStageMasks.empty() ? nullptr : waitStageMasks.data();
+        submitInfo.commandBufferCount =
+            static_cast<std::uint32_t>(commandBuffers.size());
+        submitInfo.pCommandBuffers = commandBuffers.data();
+        submitInfo.signalSemaphoreCount =
+            static_cast<std::uint32_t>(signalSemaphores.size());
+        submitInfo.pSignalSemaphores =
+            signalSemaphores.empty() ? nullptr : signalSemaphores.data();
+
+        std::lock_guard<std::mutex> queueLock(m_graphicsQueueMutex);
+
+        if (!IsInitialized())
+        {
+            error = "Vulkan context was shut down before queue submission.";
+            return false;
+        }
+
+        const VkResult result = vkQueueSubmit(
+            m_graphicsQueue,
+            1U,
+            &submitInfo,
+            fence
+        );
+
+        if (result != VK_SUCCESS)
+        {
+            error = VkError("vkQueueSubmit", result);
+            return false;
+        }
+
+        return true;
+    }
+
+    bool VulkanContext::WaitGraphicsQueueIdle(std::string& error)
+    {
+        error.clear();
+
+        if (!IsInitialized())
+        {
+            error = "Cannot wait on an uninitialized Vulkan graphics queue.";
+            return false;
+        }
+
+        std::lock_guard<std::mutex> queueLock(m_graphicsQueueMutex);
+
+        if (!IsInitialized())
+        {
+            error = "Vulkan context was shut down before queue idle wait.";
+            return false;
+        }
+
+        const VkResult result = vkQueueWaitIdle(m_graphicsQueue);
+
+        if (result != VK_SUCCESS)
+        {
+            error = VkError("vkQueueWaitIdle", result);
+            return false;
+        }
+
+        return true;
+    }
+
 }

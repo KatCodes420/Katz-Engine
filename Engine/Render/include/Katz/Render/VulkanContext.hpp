@@ -5,6 +5,8 @@
 #include <cstdint>
 #include <limits>
 #include <string>
+#include <span>
+#include <mutex>
 
 namespace Katz::Render
 {
@@ -59,6 +61,18 @@ namespace Katz::Render
         [[nodiscard]] const VkPhysicalDeviceProperties&
         GetPhysicalDeviceProperties() const noexcept;
 
+        // Serializes queue access performed through this context.
+        [[nodiscard]] bool Submit(
+            std::span<const VkCommandBuffer> commandBuffers,
+            std::span<const VkSemaphore> waitSemaphores,
+            std::span<const VkPipelineStageFlags> waitStageMasks,
+            std::span<const VkSemaphore> signalSemaphores,
+            VkFence fence,
+            std::string& error
+        );
+
+        [[nodiscard]] bool WaitGraphicsQueueIdle(std::string& error);
+
     private:
         void MoveFrom(VulkanContext&& other) noexcept;
 
@@ -73,5 +87,6 @@ namespace Katz::Render
         VkPhysicalDeviceProperties m_physicalDeviceProperties{};
 
         bool m_validationEnabled{false};
+        std::mutex m_graphicsQueueMutex;
     };
 }

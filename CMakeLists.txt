@@ -159,6 +159,7 @@ katz_enable_warnings(katz_render)
 if(KATZ_ENABLE_VULKAN)
     add_library(katz_vulkan
         Engine/Render/src/VulkanContext.cpp
+        Engine/Render/src/VulkanCommand.cpp
     )
 
     add_library(Katz::Vulkan ALIAS katz_vulkan)
@@ -334,6 +335,23 @@ if(KATZ_BUILD_TESTS)
         add_test(
             NAME Katz.Render.VulkanContext
             COMMAND katz_vulkan_tests
+        )
+
+
+        add_executable(katz_vulkan_command_tests
+            Tests/VulkanCommandTests.cpp
+        )
+
+        target_link_libraries(katz_vulkan_command_tests
+            PRIVATE
+                Katz::Vulkan
+        )
+
+        katz_enable_warnings(katz_vulkan_command_tests)
+
+        add_test(
+            NAME Katz.Render.VulkanCommands
+            COMMAND katz_vulkan_command_tests
         )
     endif()
 
