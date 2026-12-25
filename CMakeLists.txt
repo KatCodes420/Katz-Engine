@@ -163,6 +163,8 @@ if(KATZ_ENABLE_VULKAN)
         Engine/Render/src/VulkanBuffer.cpp
         Engine/Render/src/VulkanImage.cpp
         Engine/Render/src/VulkanSampler.cpp
+        Engine/Render/src/VulkanShaderModule.cpp
+        Engine/Render/src/VulkanRenderPass.cpp
     )
 
     add_library(Katz::Vulkan ALIAS katz_vulkan)
@@ -389,6 +391,86 @@ if(KATZ_BUILD_TESTS)
         add_test(
             NAME Katz.Render.VulkanImages
             COMMAND katz_vulkan_image_tests
+        )
+
+
+        find_program(KATZ_GLSLANG_VALIDATOR NAMES glslangValidator)
+        if(NOT KATZ_GLSLANG_VALIDATOR)
+            message(FATAL_ERROR
+                "glslangValidator is required for Vulkan shader tests."
+            )
+        endif()
+
+        set(KATZ_VULKAN_TEST_SHADER_DIR
+            "${CMAKE_CURRENT_BINARY_DIR}/KatzTestShaders"
+        )
+
+        set(KATZ_VULKAN_VERTEX_SPIRV
+            "${KATZ_VULKAN_TEST_SHADER_DIR}/offscreen_triangle.vert.spv"
+        )
+
+        set(KATZ_VULKAN_FRAGMENT_SPIRV
+            "${KATZ_VULKAN_TEST_SHADER_DIR}/offscreen_triangle.frag.spv"
+        )
+
+        add_custom_command(
+            OUTPUT "${KATZ_VULKAN_VERTEX_SPIRV}"
+            COMMAND ${CMAKE_COMMAND} -E make_directory
+                "${KATZ_VULKAN_TEST_SHADER_DIR}"
+            COMMAND "${KATZ_GLSLANG_VALIDATOR}"
+                --target-env vulkan1.2
+                -V
+                "${CMAKE_CURRENT_SOURCE_DIR}/Tests/Shaders/offscreen_triangle.vert"
+                -o "${KATZ_VULKAN_VERTEX_SPIRV}"
+            DEPENDS
+                "${CMAKE_CURRENT_SOURCE_DIR}/Tests/Shaders/offscreen_triangle.vert"
+            VERBATIM
+        )
+
+        add_custom_command(
+            OUTPUT "${KATZ_VULKAN_FRAGMENT_SPIRV}"
+            COMMAND ${CMAKE_COMMAND} -E make_directory
+                "${KATZ_VULKAN_TEST_SHADER_DIR}"
+            COMMAND "${KATZ_GLSLANG_VALIDATOR}"
+                --target-env vulkan1.2
+                -V
+                "${CMAKE_CURRENT_SOURCE_DIR}/Tests/Shaders/offscreen_triangle.frag"
+                -o "${KATZ_VULKAN_FRAGMENT_SPIRV}"
+            DEPENDS
+                "${CMAKE_CURRENT_SOURCE_DIR}/Tests/Shaders/offscreen_triangle.frag"
+            VERBATIM
+        )
+
+        add_custom_target(katz_vulkan_test_shaders
+            DEPENDS
+                "${KATZ_VULKAN_VERTEX_SPIRV}"
+                "${KATZ_VULKAN_FRAGMENT_SPIRV}"
+        )
+
+        add_executable(katz_vulkan_renderpass_tests
+            Tests/VulkanRenderPassTests.cpp
+        )
+
+        add_dependencies(
+            katz_vulkan_renderpass_tests
+            katz_vulkan_test_shaders
+        )
+
+        target_link_libraries(katz_vulkan_renderpass_tests
+            PRIVATE
+                Katz::Vulkan
+        )
+
+        target_compile_definitions(katz_vulkan_renderpass_tests
+            PRIVATE
+                KATZ_TEST_SHADER_DIR="${KATZ_VULKAN_TEST_SHADER_DIR}"
+        )
+
+        katz_enable_warnings(katz_vulkan_renderpass_tests)
+
+        add_test(
+            NAME Katz.Render.VulkanRenderPass
+            COMMAND katz_vulkan_renderpass_tests
         )
     endif()
 
