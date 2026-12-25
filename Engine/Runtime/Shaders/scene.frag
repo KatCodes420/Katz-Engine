@@ -82,30 +82,39 @@ float CalculateDirectionalShadowVisibility(vec3 normal)
     );
 
     float bias = max(
-        0.0015 * (1.0 - normalLightDot),
-        0.00035
+        0.0010 * (1.0 - normalLightDot),
+        0.0002
     );
 
     float visibility = 0.0;
+    float totalWeight = 0.0;
 
+    // Weighted tent filter: nine samples, sixteen total weight.
     for (int y = -1; y <= 1; ++y)
     {
         for (int x = -1; x <= 1; ++x)
         {
+            float weightX = x == 0 ? 2.0 : 1.0;
+            float weightY = y == 0 ? 2.0 : 1.0;
+            float sampleWeight = weightX * weightY;
+
             vec2 sampleUv = shadowUv +
-                vec2(float(x), float(y)) * texelSize;
+                vec2(float(x), float(y)) * texelSize * 1.25;
 
             float closestDepth = texture(
                 sampler2D(shadowDepthTexture, shadowDepthSampler),
                 sampleUv
             ).r;
 
-            visibility +=
+            float sampleVisibility =
                 projected.z - bias <= closestDepth ? 1.0 : 0.0;
+
+            visibility += sampleVisibility * sampleWeight;
+            totalWeight += sampleWeight;
         }
     }
 
-    return visibility / 9.0;
+    return visibility / totalWeight;
 }
 
 float SamplePointShadowDepth(int face, vec2 uv)
@@ -211,31 +220,39 @@ float CalculatePointShadowVisibility(vec3 normal)
     float normalLightDot = max(dot(normal, directionToLight), 0.0);
 
     float bias = max(
-        0.002 * (1.0 - normalLightDot),
-        0.0005
+        0.0012 * (1.0 - normalLightDot),
+        0.00025
     );
 
     vec2 texelSize = vec2(1.0 / 512.0);
     float visibility = 0.0;
+    float totalWeight = 0.0;
 
     for (int y = -1; y <= 1; ++y)
     {
         for (int x = -1; x <= 1; ++x)
         {
+            float weightX = x == 0 ? 2.0 : 1.0;
+            float weightY = y == 0 ? 2.0 : 1.0;
+            float sampleWeight = weightX * weightY;
+
             vec2 sampleUv = shadowUv +
-                vec2(float(x), float(y)) * texelSize;
+                vec2(float(x), float(y)) * texelSize * 1.25;
 
             float closestDepth = SamplePointShadowDepth(
                 face,
                 sampleUv
             );
 
-            visibility +=
+            float sampleVisibility =
                 projected.z - bias <= closestDepth ? 1.0 : 0.0;
+
+            visibility += sampleVisibility * sampleWeight;
+            totalWeight += sampleWeight;
         }
     }
 
-    return visibility / 9.0;
+    return visibility / totalWeight;
 }
 
 float CalculateSpotShadowVisibility(vec3 normal)
@@ -276,30 +293,38 @@ float CalculateSpotShadowVisibility(vec3 normal)
     );
 
     float bias = max(
-        0.002 * (1.0 - normalLightDot),
-        0.0005
+        0.0012 * (1.0 - normalLightDot),
+        0.00025
     );
 
     float visibility = 0.0;
+    float totalWeight = 0.0;
 
     for (int y = -1; y <= 1; ++y)
     {
         for (int x = -1; x <= 1; ++x)
         {
+            float weightX = x == 0 ? 2.0 : 1.0;
+            float weightY = y == 0 ? 2.0 : 1.0;
+            float sampleWeight = weightX * weightY;
+
             vec2 sampleUv = shadowUv +
-                vec2(float(x), float(y)) * texelSize;
+                vec2(float(x), float(y)) * texelSize * 1.25;
 
             float closestDepth = texture(
                 sampler2D(spotShadowDepthTexture, shadowDepthSampler),
                 sampleUv
             ).r;
 
-            visibility +=
+            float sampleVisibility =
                 projected.z - bias <= closestDepth ? 1.0 : 0.0;
+
+            visibility += sampleVisibility * sampleWeight;
+            totalWeight += sampleWeight;
         }
     }
 
-    return visibility / 9.0;
+    return visibility / totalWeight;
 }
 
 void main()
