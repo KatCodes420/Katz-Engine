@@ -12,6 +12,7 @@
 #include <Katz/Platform/Window.hpp>
 
 #if defined(KATZ_RUNTIME_HAS_VULKAN)
+#include <Katz/Render/DirectionalShadowCascades.hpp>
 #include <Katz/Render/FrameRenderer.hpp>
 #include <Katz/Render/Material.hpp>
 #include <Katz/Render/Mesh.hpp>
@@ -65,158 +66,6 @@ namespace
     };
 
     static_assert(sizeof(PointShadowUniformData) == 688U);
-
-    bool BuildDirectionalCascadeCameraDesc(
-        const Math::Camera& viewCamera,
-        const Math::Vector3& rawLightDirection,
-        float nearDistance,
-        float farDistance,
-        std::uint32_t shadowResolution,
-        Math::CameraDesc& output,
-        std::string& error
-    )
-    {
-        error.clear();
-
-        const Math::CameraDesc& viewDesc = viewCamera.GetDesc();
-
-        if (!viewCamera.IsValid() ||
-            viewDesc.projectionType != Math::CameraProjectionType::Perspective ||
-            !std::isfinite(viewDesc.verticalFovRadians) ||
-            viewDesc.verticalFovRadians <= 0.0F ||
-            viewDesc.verticalFovRadians >= 3.13F ||
-            !std::isfinite(viewDesc.aspectRatio) ||
-            viewDesc.aspectRatio <= 0.0F ||
-            !std::isfinite(nearDistance) ||
-            !std::isfinite(farDistance) ||
-            nearDistance <= 0.0F ||
-            farDistance <= nearDistance ||
-            shadowResolution == 0U)
-        {
-            error = "Invalid camera or frustum range for directional cascade.";
-            return false;
-        }
-
-        Math::Vector3 lightDirection{};
-        Math::Vector3 viewForward{};
-        Math::Vector3 viewRight{};
-        Math::Vector3 viewUp{};
-
-        if (!Math::TryNormalize(rawLightDirection, lightDirection) ||
-            !Math::TryNormalize(viewCamera.GetForward(), viewForward) ||
-            !Math::TryNormalize(viewCamera.GetRight(), viewRight) ||
-            !Math::TryNormalize(viewCamera.GetUp(), viewUp))
-        {
-            error = "Could not normalize a directional cascade basis vector.";
-            return false;
-        }
-
-        const float tangentHalfFov = std::tan(
-            viewDesc.verticalFovRadians * 0.5F
-        );
-
-        if (!std::isfinite(tangentHalfFov) || tangentHalfFov <= 0.0F)
-        {
-            error = "Perspective field of view is invalid for a cascade.";
-            return false;
-        }
-
-        const Math::Vector3 viewPosition = viewCamera.GetPosition();
-        const float middleDistance = (nearDistance + farDistance) * 0.5F;
-        const Math::Vector3 sliceCenter =
-            viewPosition + viewForward * middleDistance;
-
-        float maximumRadiusSquared = 0.0F;
-
-        for (float distance : {nearDistance, farDistance})
-        {
-            const float halfHeight = tangentHalfFov * distance;
-            const float halfWidth = halfHeight * viewDesc.aspectRatio;
-            const Math::Vector3 planeCenter =
-                viewPosition + viewForward * distance;
-
-            for (float verticalSign : {-1.0F, 1.0F})
-            {
-                for (float horizontalSign : {-1.0F, 1.0F})
-                {
-                    const Math::Vector3 corner =
-                        planeCenter +
-                        viewRight * (horizontalSign * halfWidth) +
-                        viewUp * (verticalSign * halfHeight);
-
-                    maximumRadiusSquared = std::max(
-                        maximumRadiusSquared,
-                        Math::LengthSquared(corner - sliceCenter)
-                    );
-                }
-            }
-        }
-
-        float radius = std::sqrt(maximumRadiusSquared);
-
-        if (!std::isfinite(radius) || radius <= 1.0e-4F)
-        {
-            error = "Directional cascade produced an invalid frustum radius.";
-            return false;
-        }
-
-        // Quantize the radius and leave a small margin for texel snapping.
-        radius = std::ceil(radius * 16.0F) / 16.0F;
-        radius *= 1.01F;
-
-        const Math::Vector3 lightForward = lightDirection * -1.0F;
-
-        const float pitch = std::asin(
-            std::clamp(lightForward.y, -1.0F, 1.0F)
-        );
-
-        const float yaw = std::atan2(
-            -lightForward.x,
-            -lightForward.z
-        );
-
-        const Math::Quaternion lightRotation =
-            Math::Quaternion::FromEulerRadians({
-                pitch,
-                yaw,
-                0.0F
-            });
-
-        const Math::Vector3 lightRight =
-            lightRotation.Rotate({1.0F, 0.0F, 0.0F});
-        const Math::Vector3 lightUp =
-            lightRotation.Rotate({0.0F, 1.0F, 0.0F});
-
-        const float worldUnitsPerTexel =
-            (2.0F * radius) / static_cast<float>(shadowResolution);
-
-        const float centerRight = Math::Dot(sliceCenter, lightRight);
-        const float centerUp = Math::Dot(sliceCenter, lightUp);
-
-        const float snappedRight =
-            std::round(centerRight / worldUnitsPerTexel) *
-            worldUnitsPerTexel;
-        const float snappedUp =
-            std::round(centerUp / worldUnitsPerTexel) *
-            worldUnitsPerTexel;
-
-        const Math::Vector3 snappedCenter =
-            sliceCenter +
-            lightRight * (snappedRight - centerRight) +
-            lightUp * (snappedUp - centerUp);
-
-        output = {};
-        output.transform.position =
-            snappedCenter + lightDirection * (radius * 2.0F + 10.0F);
-        output.transform.rotation = lightRotation;
-        output.projectionType = Math::CameraProjectionType::Orthographic;
-        output.orthographicWidth = radius * 2.0F;
-        output.orthographicHeight = radius * 2.0F;
-        output.nearPlane = 0.1F;
-        output.farPlane = radius * 4.0F + 20.0F;
-
-        return true;
-    }
 
     bool LoadSpirv(
         const std::filesystem::path& path,
@@ -2589,9 +2438,30 @@ int main()
     }
 
     // Three camera-relative directional cascades. The split distances
-    // are view-space units and match the fragment shader.
+    // and overlap fraction are shared with the shader and regression tests.
+    constexpr float directionalCascadeBlendFraction =
+        Katz::Render::DirectionalShadowCascadeBlendFraction;
+
     const std::array<float, directionalCascadeCount>
         directionalCascadeSplits{{12.0F, 36.0F, 90.0F}};
+
+    std::array<
+        Katz::Render::DirectionalShadowCascadeRange,
+        directionalCascadeCount
+    > directionalCascadeRanges{};
+
+    if (!Katz::Render::BuildDirectionalShadowCascadeRanges(
+        camera->GetDesc().nearPlane,
+        directionalCascadeSplits,
+        directionalCascadeBlendFraction,
+        directionalCascadeRanges,
+        error
+    ))
+    {
+        return setupFailure(
+            "Directional cascade range setup failed: " + error
+        );
+    }
 
     const Math::Vector3 shadowLightDirection =
         Math::Normalize(lightingSettings.lightDirection);
@@ -2603,11 +2473,11 @@ int main()
 
     Math::CameraDesc shadowCameraDesc{};
 
-    if (!BuildDirectionalCascadeCameraDesc(
+    if (!Katz::Render::BuildDirectionalShadowCascadeCameraDesc(
         *camera,
         shadowLightDirection,
-        camera->GetDesc().nearPlane,
-        directionalCascadeSplits[0] * 1.08F,
+        directionalCascadeRanges[0].nearDistance,
+        directionalCascadeRanges[0].farDistance,
         shadowMapExtent,
         shadowCameraDesc,
         error
@@ -2634,22 +2504,16 @@ int main()
          cascade < directionalCascadeExtraCount;
          ++cascade)
     {
-        const float cascadeNear =
-            directionalCascadeSplits[cascade] * 0.92F;
-
-        const float cascadeFar =
-            directionalCascadeSplits[cascade + 1U] *
-            (cascade + 1U < directionalCascadeCount - 1U
-                ? 1.08F
-                : 1.0F);
+        const auto& cascadeRange =
+            directionalCascadeRanges[cascade + 1U];
 
         Math::CameraDesc cascadeCameraDesc{};
 
-        if (!BuildDirectionalCascadeCameraDesc(
+        if (!Katz::Render::BuildDirectionalShadowCascadeCameraDesc(
             *camera,
             shadowLightDirection,
-            cascadeNear,
-            cascadeFar,
+            cascadeRange.nearDistance,
+            cascadeRange.farDistance,
             shadowMapExtent,
             cascadeCameraDesc,
             error
@@ -2808,7 +2672,7 @@ int main()
         directionalCascadeSplits[0],
         directionalCascadeSplits[1],
         directionalCascadeSplits[2],
-        0.0F
+        directionalCascadeBlendFraction
     };
 
     pointShadowUniform.pointLightPositionRange = {
@@ -3173,11 +3037,11 @@ int main()
         // Overlap their fitted ranges by the same 8% used by the shader blend.
         Math::CameraDesc nearCascadeDesc{};
 
-        if (!BuildDirectionalCascadeCameraDesc(
+        if (!Katz::Render::BuildDirectionalShadowCascadeCameraDesc(
             *camera,
             shadowLightDirection,
-            camera->GetDesc().nearPlane,
-            directionalCascadeSplits[0] * 1.08F,
+            directionalCascadeRanges[0].nearDistance,
+            directionalCascadeRanges[0].farDistance,
             shadowMapExtent,
             nearCascadeDesc,
             error
@@ -3205,22 +3069,16 @@ int main()
              cascade < directionalCascadeExtraCount;
              ++cascade)
         {
-            const float cascadeNear =
-                directionalCascadeSplits[cascade] * 0.92F;
-
-            const float cascadeFar =
-                directionalCascadeSplits[cascade + 1U] *
-                (cascade + 1U < directionalCascadeCount - 1U
-                    ? 1.08F
-                    : 1.0F);
+            const auto& cascadeRange =
+                directionalCascadeRanges[cascade + 1U];
 
             Math::CameraDesc cascadeCameraDesc{};
 
-            if (!BuildDirectionalCascadeCameraDesc(
+            if (!Katz::Render::BuildDirectionalShadowCascadeCameraDesc(
                 *camera,
                 shadowLightDirection,
-                cascadeNear,
-                cascadeFar,
+                cascadeRange.nearDistance,
+                cascadeRange.farDistance,
                 shadowMapExtent,
                 cascadeCameraDesc,
                 error

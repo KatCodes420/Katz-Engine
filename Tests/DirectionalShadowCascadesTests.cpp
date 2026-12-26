@@ -1,0 +1,472 @@
+#include <Katz/Render/DirectionalShadowCascades.hpp>
+
+#include <array>
+#include <cmath>
+#include <cstdlib>
+#include <iostream>
+#include <numbers>
+#include <string>
+
+namespace
+{
+    namespace Math = Katz::Math;
+    namespace Render = Katz::Render;
+
+    bool Check(bool condition, const char* message)
+    {
+        if (!condition)
+        {
+            std::cerr << "[FAIL] " << message << '\n';
+            return false;
+        }
+
+        return true;
+    }
+
+    bool NearlyEqual(
+        float lhs,
+        float rhs,
+        float tolerance = 1.0e-4F
+    )
+    {
+        return std::abs(lhs - rhs) <= tolerance;
+    }
+
+    bool CheckCascadeFrustumCoverage(
+        const Math::Camera& viewCamera,
+        const Render::DirectionalShadowCascadeRange& range,
+        const Math::Vector3& lightDirection,
+        std::uint32_t shadowResolution
+    )
+    {
+        std::string error;
+        Math::CameraDesc shadowDesc{};
+
+        if (!Check(
+            Render::BuildDirectionalShadowCascadeCameraDesc(
+                viewCamera,
+                lightDirection,
+                range.nearDistance,
+                range.farDistance,
+                shadowResolution,
+                shadowDesc,
+                error
+            ),
+            "Cascade camera fitting should succeed for a valid frustum slice."
+        ))
+        {
+            std::cerr << error << '\n';
+            return false;
+        }
+
+        if (!Check(
+            shadowDesc.projectionType ==
+                Math::CameraProjectionType::Orthographic &&
+            shadowDesc.orthographicWidth > 0.0F &&
+            shadowDesc.orthographicHeight > 0.0F &&
+            shadowDesc.transform.IsValid(),
+            "Fitted cascade camera should have a valid orthographic projection."
+        ))
+        {
+            return false;
+        }
+
+        auto shadowCamera = Math::Camera::Create(shadowDesc, error);
+
+        if (!Check(
+            shadowCamera.has_value(),
+            "Fitted cascade camera descriptor should create a valid camera."
+        ))
+        {
+            std::cerr << error << '\n';
+            return false;
+        }
+
+        const Math::CameraDesc& viewDesc = viewCamera.GetDesc();
+        const float tangentHalfFov = std::tan(
+            viewDesc.verticalFovRadians * 0.5F
+        );
+
+        const Math::Vector3 viewPosition = viewCamera.GetPosition();
+        const Math::Vector3 viewForward = viewCamera.GetForward();
+        const Math::Vector3 viewRight = viewCamera.GetRight();
+        const Math::Vector3 viewUp = viewCamera.GetUp();
+        const Math::Matrix4 shadowViewProjection =
+            shadowCamera->GetViewProjectionMatrix();
+
+        for (float distance : {range.nearDistance, range.farDistance})
+        {
+            const float halfHeight = tangentHalfFov * distance;
+            const float halfWidth = halfHeight * viewDesc.aspectRatio;
+            const Math::Vector3 planeCenter =
+                viewPosition + viewForward * distance;
+
+            for (float verticalSign : {-1.0F, 1.0F})
+            {
+                for (float horizontalSign : {-1.0F, 1.0F})
+                {
+                    const Math::Vector3 corner =
+                        planeCenter +
+                        viewRight * (horizontalSign * halfWidth) +
+                        viewUp * (verticalSign * halfHeight);
+
+                    const auto clip = shadowViewProjection.Transform({
+                        corner.x,
+                        corner.y,
+                        corner.z,
+                        1.0F
+                    });
+
+                    if (!Check(
+                        clip.w > 0.0F,
+                        "Cascade frustum corner should be in front of the light camera."
+                    ))
+                    {
+                        return false;
+                    }
+
+                    const float x = clip.x / clip.w;
+                    const float y = clip.y / clip.w;
+                    const float z = clip.z / clip.w;
+
+                    if (!Check(
+                        x >= -1.001F && x <= 1.001F &&
+                        y >= -1.001F && y <= 1.001F &&
+                        z >= -0.001F && z <= 1.001F,
+                        "All eight slice corners should fit inside the cascade shadow frustum."
+                    ))
+                    {
+                        return false;
+                    }
+                }
+            }
+        }
+
+        return true;
+    }
+}
+
+int main()
+{
+    const std::array<float, Render::DirectionalShadowCascadeCount> splits{
+        12.0F,
+        36.0F,
+        90.0F
+    };
+
+    constexpr float blendFraction =
+        Render::DirectionalShadowCascadeBlendFraction;
+
+    std::string error;
+
+    std::array<
+        Render::DirectionalShadowCascadeRange,
+        Render::DirectionalShadowCascadeCount
+    > ranges{};
+
+    if (!Check(
+        Render::BuildDirectionalShadowCascadeRanges(
+            0.1F,
+            splits,
+            blendFraction,
+            ranges,
+            error
+        ),
+        "Valid cascade split distances should produce three ranges."
+    ))
+    {
+        std::cerr << error << '\n';
+        return EXIT_FAILURE;
+    }
+
+    if (!Check(
+        NearlyEqual(ranges[0].nearDistance, 0.1F) &&
+        NearlyEqual(ranges[0].farDistance, 12.96F) &&
+        NearlyEqual(ranges[1].nearDistance, 11.04F) &&
+        NearlyEqual(ranges[1].farDistance, 38.88F) &&
+        NearlyEqual(ranges[2].nearDistance, 33.12F) &&
+        NearlyEqual(ranges[2].farDistance, 90.0F),
+        "Cascade ranges should use the configured 8 percent overlap."
+    ))
+    {
+        return EXIT_FAILURE;
+    }
+
+    if (!Check(
+        ranges[0].farDistance > ranges[1].nearDistance &&
+        ranges[1].farDistance > ranges[2].nearDistance,
+        "Adjacent cascade ranges should overlap."
+    ))
+    {
+        return EXIT_FAILURE;
+    }
+
+    // Reject malformed ranges and split configurations.
+    auto invalidSplits = splits;
+    invalidSplits[1] = invalidSplits[0];
+
+    if (!Check(
+        !Render::BuildDirectionalShadowCascadeRanges(
+            0.1F,
+            invalidSplits,
+            blendFraction,
+            ranges,
+            error
+        ),
+        "Duplicate split distances should be rejected."
+    ))
+    {
+        return EXIT_FAILURE;
+    }
+
+    if (!Check(
+        !Render::BuildDirectionalShadowCascadeRanges(
+            12.0F,
+            splits,
+            blendFraction,
+            ranges,
+            error
+        ),
+        "Camera near plane at the first split should be rejected."
+    ))
+    {
+        return EXIT_FAILURE;
+    }
+
+    if (!Check(
+        !Render::BuildDirectionalShadowCascadeRanges(
+            0.1F,
+            splits,
+            0.5F,
+            ranges,
+            error
+        ),
+        "An excessive cascade blend fraction should be rejected."
+    ))
+    {
+        return EXIT_FAILURE;
+    }
+
+    // Invalid-input checks clear their output. Restore the valid ranges
+    // before using them for cascade selection and camera-fitting tests.
+    if (!Check(
+        Render::BuildDirectionalShadowCascadeRanges(
+            0.1F,
+            splits,
+            blendFraction,
+            ranges,
+            error
+        ),
+        "Valid cascade ranges should be restored after invalid-input tests."
+    ))
+    {
+        std::cerr << error << '\n';
+        return EXIT_FAILURE;
+    }
+
+    // Verify the same cascade selection and smooth blend behavior used by GLSL.
+    Render::DirectionalShadowCascadeSelection selection{};
+
+    if (!Check(
+        Render::SelectDirectionalShadowCascade(
+            5.0F,
+            splits,
+            blendFraction,
+            selection,
+            error
+        ) &&
+        selection.firstCascade == 0U &&
+        selection.secondCascade == 0U &&
+        NearlyEqual(selection.blend, 0.0F) &&
+        !selection.lit,
+        "Depth before the first blend band should select the near cascade."
+    ))
+    {
+        std::cerr << error << '\n';
+        return EXIT_FAILURE;
+    }
+
+    if (!Check(
+        Render::SelectDirectionalShadowCascade(
+            splits[0],
+            splits,
+            blendFraction,
+            selection,
+            error
+        ) &&
+        selection.firstCascade == 0U &&
+        selection.secondCascade == 1U &&
+        NearlyEqual(selection.blend, 0.5F),
+        "First split should blend equally between near and middle cascades."
+    ))
+    {
+        std::cerr << error << '\n';
+        return EXIT_FAILURE;
+    }
+
+    const float firstBlendEnd =
+        splits[0] * (1.0F + blendFraction);
+
+    if (!Check(
+        Render::SelectDirectionalShadowCascade(
+            firstBlendEnd,
+            splits,
+            blendFraction,
+            selection,
+            error
+        ) &&
+        selection.firstCascade == 1U &&
+        selection.secondCascade == 1U &&
+        NearlyEqual(selection.blend, 0.0F),
+        "End of the first blend band should select only the middle cascade."
+    ))
+    {
+        std::cerr << error << '\n';
+        return EXIT_FAILURE;
+    }
+
+    if (!Check(
+        Render::SelectDirectionalShadowCascade(
+            splits[1],
+            splits,
+            blendFraction,
+            selection,
+            error
+        ) &&
+        selection.firstCascade == 1U &&
+        selection.secondCascade == 2U &&
+        NearlyEqual(selection.blend, 0.5F),
+        "Second split should blend equally between middle and far cascades."
+    ))
+    {
+        std::cerr << error << '\n';
+        return EXIT_FAILURE;
+    }
+
+    if (!Check(
+        Render::SelectDirectionalShadowCascade(
+            splits[2],
+            splits,
+            blendFraction,
+            selection,
+            error
+        ) &&
+        selection.firstCascade == 2U &&
+        selection.secondCascade == 2U &&
+        !selection.lit,
+        "The final split distance should still use the far cascade."
+    ))
+    {
+        std::cerr << error << '\n';
+        return EXIT_FAILURE;
+    }
+
+    if (!Check(
+        Render::SelectDirectionalShadowCascade(
+            splits[2] + 1.0F,
+            splits,
+            blendFraction,
+            selection,
+            error
+        ) &&
+        selection.lit,
+        "Depth beyond the final split should be unshadowed."
+    ))
+    {
+        std::cerr << error << '\n';
+        return EXIT_FAILURE;
+    }
+
+    if (!Check(
+        !Render::SelectDirectionalShadowCascade(
+            -1.0F,
+            splits,
+            blendFraction,
+            selection,
+            error
+        ),
+        "Negative view depth should be rejected."
+    ))
+    {
+        return EXIT_FAILURE;
+    }
+
+    // Fit every cascade around a translated and rotated perspective camera.
+    Math::CameraDesc viewDesc{};
+    viewDesc.transform.position = {4.0F, 3.0F, 7.0F};
+    viewDesc.transform.rotation = Math::Quaternion::FromEulerRadians({
+        0.12F,
+        -0.30F,
+        0.0F
+    });
+    viewDesc.verticalFovRadians =
+        std::numbers::pi_v<float> / 3.0F;
+    viewDesc.aspectRatio = 16.0F / 9.0F;
+    viewDesc.nearPlane = 0.1F;
+    viewDesc.farPlane = 200.0F;
+
+    auto viewCamera = Math::Camera::Create(viewDesc, error);
+
+    if (!Check(
+        viewCamera.has_value(),
+        "Perspective test camera should be created."
+    ))
+    {
+        std::cerr << error << '\n';
+        return EXIT_FAILURE;
+    }
+
+    const Math::Vector3 lightDirection =
+        Math::Normalize({-0.45F, -1.0F, -0.30F});
+
+    for (const auto& range : ranges)
+    {
+        if (!CheckCascadeFrustumCoverage(
+            *viewCamera,
+            range,
+            lightDirection,
+            1024U
+        ))
+        {
+            return EXIT_FAILURE;
+        }
+    }
+
+    // Invalid camera-fitting inputs must fail cleanly.
+    Math::CameraDesc ignoredDesc{};
+
+    if (!Check(
+        !Render::BuildDirectionalShadowCascadeCameraDesc(
+            *viewCamera,
+            {},
+            ranges[0].nearDistance,
+            ranges[0].farDistance,
+            1024U,
+            ignoredDesc,
+            error
+        ),
+        "Zero directional light vector should be rejected."
+    ))
+    {
+        return EXIT_FAILURE;
+    }
+
+    if (!Check(
+        !Render::BuildDirectionalShadowCascadeCameraDesc(
+            *viewCamera,
+            lightDirection,
+            ranges[0].nearDistance,
+            ranges[0].farDistance,
+            0U,
+            ignoredDesc,
+            error
+        ),
+        "Zero shadow-map resolution should be rejected."
+    ))
+    {
+        return EXIT_FAILURE;
+    }
+
+    std::cout << "[PASS] Directional shadow cascade regression tests.\n";
+    return EXIT_SUCCESS;
+}

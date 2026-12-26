@@ -159,8 +159,9 @@ float CalculateDirectionalShadowVisibility(vec3 normal)
         return 1.0;
     }
 
-    float firstBlendWidth = firstSplit * 0.08;
-    float secondBlendWidth = secondSplit * 0.08;
+    float blendFraction = shadowData.directionalCascadeSplits.w;
+    float firstBlendWidth = firstSplit * blendFraction;
+    float secondBlendWidth = secondSplit * blendFraction;
 
     if (inViewDepth < firstSplit - firstBlendWidth)
     {

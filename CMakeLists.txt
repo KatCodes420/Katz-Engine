@@ -143,6 +143,7 @@ add_library(katz_render
     Engine/Render/src/RenderQueue.cpp
     Engine/Render/src/Scene.cpp
     Engine/Render/src/FrameRenderer.cpp
+    Engine/Render/src/DirectionalShadowCascades.cpp
 )
 
 add_library(Katz::Render ALIAS katz_render)
@@ -429,6 +430,22 @@ if(KATZ_BUILD_TESTS)
     add_test(
         NAME Katz.Math.VectorQuaternionMatrix
         COMMAND katz_math_tests
+    )
+
+    add_executable(katz_directional_shadow_cascade_tests
+        Tests/DirectionalShadowCascadesTests.cpp
+    )
+
+    target_link_libraries(katz_directional_shadow_cascade_tests
+        PRIVATE
+            Katz::Render
+    )
+
+    katz_enable_warnings(katz_directional_shadow_cascade_tests)
+
+    add_test(
+        NAME Katz.Render.DirectionalShadowCascades
+        COMMAND katz_directional_shadow_cascade_tests
     )
 
     add_executable(katz_render_tests
