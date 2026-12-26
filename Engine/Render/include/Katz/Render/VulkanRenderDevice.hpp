@@ -65,6 +65,11 @@ namespace Katz::Render
 
         [[nodiscard]] VkExtent2D GetSwapchainExtent() const noexcept;
 
+        // Maximum square shadow-map extent supported by both image and
+        // framebuffer limits on the selected physical device.
+        [[nodiscard]] std::uint32_t
+        GetMaximumShadowMapResolution() const noexcept;
+
         [[nodiscard]] RenderFrameStats GetLastFrameStats() const noexcept override;
 
         [[nodiscard]] RenderTargetCreateResult CreateRenderTarget(

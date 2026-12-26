@@ -25,12 +25,6 @@ namespace Katz::Render
                 " is not implemented in the current Vulkan backend milestone.";
         }
 
-        bool Unsupported(std::string& error, const char* operation)
-        {
-            error = UnsupportedMessage(operation);
-            return false;
-        }
-
         template<typename Result>
         [[nodiscard]] Result UnsupportedCreate(const char* operation)
         {
@@ -1185,6 +1179,19 @@ namespace Katz::Render
         }
 
         return m_swapchain.GetExtent();
+    }
+
+    std::uint32_t
+    VulkanRenderDevice::GetMaximumShadowMapResolution() const noexcept
+    {
+        const VkPhysicalDeviceLimits& limits =
+            m_context.GetPhysicalDeviceProperties().limits;
+
+        return std::min({
+            limits.maxImageDimension2D,
+            limits.maxFramebufferWidth,
+            limits.maxFramebufferHeight
+        });
     }
 
     RenderFrameStats VulkanRenderDevice::GetLastFrameStats() const noexcept

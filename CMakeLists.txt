@@ -145,6 +145,7 @@ add_library(katz_render
     Engine/Render/src/FrameRenderer.cpp
     Engine/Render/src/DirectionalShadowCascades.cpp
     Engine/Render/src/ShadowUpdateScheduler.cpp
+    Engine/Render/src/ShadowQuality.cpp
 )
 
 add_library(Katz::Render ALIAS katz_render)
@@ -463,6 +464,22 @@ if(KATZ_BUILD_TESTS)
     add_test(
         NAME Katz.Render.ShadowUpdateScheduler
         COMMAND katz_shadow_update_scheduler_tests
+    )
+
+    add_executable(katz_shadow_quality_tests
+        Tests/ShadowQualityTests.cpp
+    )
+
+    target_link_libraries(katz_shadow_quality_tests
+        PRIVATE
+            Katz::Render
+    )
+
+    katz_enable_warnings(katz_shadow_quality_tests)
+
+    add_test(
+        NAME Katz.Render.ShadowQuality
+        COMMAND katz_shadow_quality_tests
     )
 
     add_executable(katz_render_tests

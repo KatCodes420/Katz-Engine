@@ -315,7 +315,12 @@ float CalculatePointShadowVisibility(vec3 normal)
         0.00025
     );
 
-    vec2 texelSize = vec2(1.0 / 512.0);
+    // All six faces for the active point light share one resolution.
+    ivec2 pointShadowSize = textureSize(
+        sampler2D(pointShadowPositiveXDepth, shadowDepthSampler),
+        0
+    );
+    vec2 texelSize = 1.0 / vec2(pointShadowSize);
     float visibility = 0.0;
     float totalWeight = 0.0;
 

@@ -3,6 +3,8 @@
 #include <Katz/Core/Log.hpp>
 #include <Katz/Core/Version.hpp>
 
+#include <Katz/Render/ShadowQuality.hpp>
+
 #include <Katz/Math/Camera.hpp>
 #include <Katz/Math/CameraController.hpp>
 #include <Katz/Math/Quaternion.hpp>
@@ -447,7 +449,7 @@ namespace
 
 #endif
 
-int main()
+int main(int argc, char* argv[])
 {
     using namespace Katz;
 
@@ -471,6 +473,23 @@ int main()
     if (!engine.Initialize(config))
     {
         Core::LogCritical("Engine initialization failed.");
+        return EXIT_FAILURE;
+    }
+
+    Render::ShadowQualityOptions shadowQualityOptions{};
+    std::string shadowQualityError;
+
+    if (!Render::ParseShadowQualityArguments(
+        argc,
+        argv,
+        shadowQualityOptions,
+        shadowQualityError
+    ))
+    {
+        Core::LogError(
+            "Shadow quality arguments are invalid: " + shadowQualityError
+        );
+        engine.Shutdown();
         return EXIT_FAILURE;
     }
 
@@ -581,6 +600,37 @@ int main()
         engine.Shutdown();
         return EXIT_FAILURE;
     }
+
+    Render::ResolvedShadowQuality shadowQuality{};
+
+    if (!Render::ResolveShadowQuality(
+        shadowQualityOptions,
+        renderDevice.GetMaximumShadowMapResolution(),
+        shadowQuality,
+        error
+    ))
+    {
+        Core::LogError("Shadow quality configuration failed: " + error);
+        renderDevice.Shutdown();
+        window.reset();
+        engine.Shutdown();
+        return EXIT_FAILURE;
+    }
+
+    Core::LogInfo(
+        "Shadow quality resolutions: directional "
+        + std::to_string(shadowQuality.directionalCascadeResolution)
+        + ", point "
+        + std::to_string(shadowQuality.pointLightResolutions[0U])
+        + ", spot "
+        + std::to_string(shadowQuality.spotLightResolutions[0U])
+        + "."
+    );
+
+    // Only point light zero and spotlight zero currently cast shadows.
+    Core::LogInfo(
+        "Currently shadow-casting lights: point light 0 and spotlight 0."
+    );
 
     // One cleanup path ensures the renderer is destroyed before the
     // window it borrows, including when a setup operation fails.
@@ -886,7 +936,7 @@ int main()
     }
 
     // Create a sampled depth map and a small dummy color attachment.
-    constexpr std::uint32_t shadowMapExtent = 1024U;
+    const std::uint32_t shadowMapExtent = shadowQuality.directionalCascadeResolution;
     constexpr std::size_t directionalCascadeCount = 3U;
     constexpr std::size_t directionalCascadeExtraCount =
         directionalCascadeCount - 1U;
@@ -1014,7 +1064,7 @@ int main()
     }
 
     // Six independent 2D depth maps provide omnidirectional point shadows.
-    constexpr std::uint32_t pointShadowMapExtent = 512U;
+    const std::uint32_t pointShadowMapExtent = shadowQuality.pointLightResolutions[0U];
 
     std::array<Render::TextureHandle, pointShadowFaceCount>
         pointShadowDepthTextures{};
@@ -1080,7 +1130,7 @@ int main()
         pointShadowRenderTargets[face] = faceTarget.handle;
     }
 
-    constexpr std::uint32_t spotShadowMapExtent = 1024U;
+    const std::uint32_t spotShadowMapExtent = shadowQuality.spotLightResolutions[0U];
 
     Render::TextureDesc spotShadowDepthDesc{};
     spotShadowDepthDesc.width = spotShadowMapExtent;
@@ -2852,7 +2902,9 @@ int main()
 
     Core::LogInfo("3D fly-around test level initialized.");
     Core::LogInfo(
-        "Three cascaded directional shadow maps enabled at 1024 x 1024."
+        "Three cascaded directional shadow maps enabled at "
+        + std::to_string(shadowMapExtent) + " x "
+        + std::to_string(shadowMapExtent) + "."
     );
     Core::LogInfo(
         "Level: green grid ground, blue sky, rotating cube and colored landmarks."
