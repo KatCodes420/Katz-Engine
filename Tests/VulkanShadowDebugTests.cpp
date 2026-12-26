@@ -2510,6 +2510,187 @@ int main()
         << "[PASS] Spotlight shadow bias suppresses small depth errors "
         << "without erasing larger shadows.\n";
 
+    // Verify angle-dependent spotlight bias on the sloped receiver.
+    constexpr float minimumSpotlightBias = 0.00025F;
+    constexpr float slopedSpotlightDepthOffset = 0.0004F;
+    constexpr float excessiveSpotlightDepthOffset = 0.0007F;
+
+    const float sceneCenterNdcY =
+        (2.0F * (static_cast<float>(sceneCenterY) + 0.5F) /
+            static_cast<float>(TargetHeight)) - 1.0F;
+
+    const Katz::Math::Vector3 slopedSpotlightReceiverPosition{
+        sceneCenterNdcX,
+        sceneCenterNdcY,
+        0.5F + slopedDepthGradient * sceneCenterNdcX
+    };
+
+    const Katz::Math::Vector4 slopedSpotlightReceiverClip =
+        spotlightCamera->GetViewProjectionMatrix().Transform({
+            slopedSpotlightReceiverPosition.x,
+            slopedSpotlightReceiverPosition.y,
+            slopedSpotlightReceiverPosition.z,
+            1.0F
+        });
+
+    REQUIRE(
+        std::isfinite(slopedSpotlightReceiverClip.w) &&
+            slopedSpotlightReceiverClip.w > 0.0001F,
+        "Sloped spotlight receiver should be in front of the camera."
+    );
+
+    const float slopedSpotlightReceiverDepth =
+        slopedSpotlightReceiverClip.z / slopedSpotlightReceiverClip.w;
+
+    REQUIRE(
+        std::isfinite(slopedSpotlightReceiverDepth) &&
+            slopedSpotlightReceiverDepth > 0.0F &&
+            slopedSpotlightReceiverDepth < 1.0F,
+        "Sloped spotlight receiver depth should be inside the clip range."
+    );
+
+    const Katz::Math::Vector3 slopedReceiverNormal{
+        -0.8660254F, 0.0F, 0.5F
+    };
+
+    Katz::Math::Vector3 spotlightDirectionToLight{};
+    REQUIRE(
+        Katz::Math::TryNormalize(
+            spotlightPosition - slopedSpotlightReceiverPosition,
+            spotlightDirectionToLight
+        ),
+        "Sloped spotlight direction should be normalizable."
+    );
+
+    const float spotlightNormalLightDot =
+        Katz::Math::Dot(
+            slopedReceiverNormal,
+            spotlightDirectionToLight
+        );
+
+    REQUIRE(
+        spotlightNormalLightDot > 0.0F &&
+            spotlightNormalLightDot < 1.0F,
+        "Sloped spotlight receiver should have a positive, non-maximum light-facing dot product."
+    );
+
+    const float spotlightConeCosine = Katz::Math::Dot(
+        spotlightDirection,
+        spotlightDirectionToLight * -1.0F
+    );
+    const float spotlightInnerCosine = std::cos(spotlightInnerAngle);
+    const float slopedSpotlightDistance = Katz::Math::Length(
+        spotlightPosition - slopedSpotlightReceiverPosition
+    );
+
+    REQUIRE(
+        spotlightConeCosine > spotlightInnerCosine,
+        "Sloped spotlight receiver should be inside the fully-lit inner cone."
+    );
+
+    REQUIRE(
+        slopedSpotlightDistance < spotlightRange * 0.80F,
+        "Sloped spotlight receiver should be outside the range-fade region."
+    );
+
+    const float spotlightBiasCandidate =
+        0.0012F * (1.0F - spotlightNormalLightDot);
+    const float expectedSlopedSpotlightBias =
+        spotlightBiasCandidate > minimumSpotlightBias
+            ? spotlightBiasCandidate
+            : minimumSpotlightBias;
+
+    REQUIRE(
+        minimumSpotlightBias < slopedSpotlightDepthOffset &&
+            slopedSpotlightDepthOffset < expectedSlopedSpotlightBias &&
+            expectedSlopedSpotlightBias < excessiveSpotlightDepthOffset,
+        "Spotlight depth offsets should bracket the angle-dependent bias."
+    );
+
+    const unsigned int expectedSlopedSpotlightBrightness =
+        static_cast<unsigned int>(
+            spotlightNormalLightDot * 255.0F + 0.5F
+        );
+    const std::array<unsigned int, 4U> expectedSlopedSpotlightPixel{
+        expectedSlopedSpotlightBrightness,
+        expectedSlopedSpotlightBrightness,
+        expectedSlopedSpotlightBrightness,
+        255U
+    };
+
+    REQUIRE_OPERATION(
+        clearSpotlightShadowAtDepth(1.0F),
+        "Sloped spotlight baseline depth map should initialize."
+    );
+
+    REQUIRE_OPERATION(
+        renderProductionScene(false, true),
+        "Sloped spotlight baseline should render."
+    );
+
+    REQUIRE(
+        checkPixel(
+            sceneCenterX,
+            sceneCenterY,
+            expectedSlopedSpotlightPixel,
+            18U,
+            "Unshadowed sloped spotlight receiver"
+        ),
+        "Sloped spotlight receiver should produce its expected diffuse brightness."
+    );
+
+    // This offset exceeds the minimum bias but remains below the
+    // slope-adjusted bias, so the receiver should remain illuminated.
+    REQUIRE_OPERATION(
+        clearSpotlightShadowAtDepth(
+            slopedSpotlightReceiverDepth - slopedSpotlightDepthOffset
+        ),
+        "Sloped spotlight bias-threshold fixture should initialize."
+    );
+
+    REQUIRE_OPERATION(
+        renderProductionScene(false, true),
+        "Sloped spotlight receiver should render with the bias-threshold map."
+    );
+
+    REQUIRE(
+        checkPixel(
+            sceneCenterX,
+            sceneCenterY,
+            expectedSlopedSpotlightPixel,
+            18U,
+            "Angle-dependent spotlight bias on sloped receiver"
+        ),
+        "Angle-dependent spotlight bias should keep the sloped receiver illuminated."
+    );
+
+    // A discrepancy larger than the angle-dependent bias must still shadow.
+    REQUIRE_OPERATION(
+        clearSpotlightShadowAtDepth(
+            slopedSpotlightReceiverDepth - excessiveSpotlightDepthOffset
+        ),
+        "Large sloped spotlight depth-offset fixture should initialize."
+    );
+
+    REQUIRE_OPERATION(
+        renderProductionScene(false, true),
+        "Sloped spotlight receiver should render with the larger depth offset."
+    );
+
+    REQUIRE(
+        checkPixel(
+            sceneCenterX,
+            sceneCenterY,
+            {0U, 0U, 0U, 255U},
+            5U,
+            "Sloped spotlight receiver beyond angle-dependent bias"
+        ),
+        "A depth discrepancy larger than the spotlight angle-dependent bias should remain shadowed."
+    );
+
+    std::cout
+        << "[PASS] Spotlight angle-dependent bias protects sloped receivers.\n";
+
     // A small real caster sits halfway between the light and receiver.
     // Reducing its scale leaves a nearby receiver pixel outside its shadow.
     Katz::Math::Transform3D spotlightCasterTransform{};
