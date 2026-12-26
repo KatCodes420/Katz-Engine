@@ -1,4 +1,6 @@
 #include <Katz/Math/Camera.hpp>
+#include <Katz/Math/Transform3D.hpp>
+#include <Katz/Render/DirectionalShadowCascades.hpp>
 #include <Katz/Render/RenderUniforms.hpp>
 #include <Katz/Render/VulkanRenderDevice.hpp>
 
@@ -1858,6 +1860,344 @@ int main()
 
     std::cout
         << "[PASS] All three production cascades and both blend bands.\n";
+
+    // Exercise the runtime's actual fitted directional cascade cameras
+    // with real caster geometry and the production scene shadow shader.
+    const CameraUniformData savedFittedCascadeSceneCameraData =
+        sceneCameraData;
+    const ObjectUniformData savedFittedCascadeSceneObjectData =
+        sceneObjectData;
+    const SceneShadowCameraBlockData savedFittedCascadeShadowData =
+        sceneShadowData;
+    const SceneLightingBlockData savedFittedCascadeLightingData =
+        sceneLightingData;
+
+    constexpr std::array<float, 3U> fittedCascadeSplits{
+        12.0F, 36.0F, 90.0F
+    };
+    constexpr float fittedCascadeBlendFraction =
+        Katz::Render::DirectionalShadowCascadeBlendFraction;
+    constexpr Katz::Math::Vector3 fittedCascadeLightDirection{
+        0.0F, 0.0F, 1.0F
+    };
+
+    Katz::Math::CameraDesc fittedViewCameraDesc{};
+    fittedViewCameraDesc.transform.position = {0.0F, 3.0F, 12.0F};
+    fittedViewCameraDesc.transform.rotation =
+        Katz::Math::Quaternion::FromAxisAngle(
+            {1.0F, 0.0F, 0.0F},
+            0.0F
+        );
+    fittedViewCameraDesc.projectionType =
+        Katz::Math::CameraProjectionType::Perspective;
+    fittedViewCameraDesc.verticalFovRadians = 1.0471975512F;
+    fittedViewCameraDesc.aspectRatio = 16.0F / 9.0F;
+    fittedViewCameraDesc.nearPlane = 0.1F;
+    fittedViewCameraDesc.farPlane = 200.0F;
+
+    const auto fittedViewCamera = Katz::Math::Camera::Create(
+        fittedViewCameraDesc,
+        error
+    );
+
+    REQUIRE(
+        fittedViewCamera.has_value(),
+        "Runtime-style perspective camera should be valid for fitted cascades."
+    );
+
+    std::array<
+        Katz::Render::DirectionalShadowCascadeRange,
+        Katz::Render::DirectionalShadowCascadeCount
+    > fittedCascadeRanges{};
+
+    REQUIRE_OPERATION(
+        Katz::Render::BuildDirectionalShadowCascadeRanges(
+            fittedViewCameraDesc.nearPlane,
+            fittedCascadeSplits,
+            fittedCascadeBlendFraction,
+            fittedCascadeRanges,
+            error
+        ),
+        "Production cascade ranges should be built for the runtime camera."
+    );
+
+    std::array<
+        std::optional<Katz::Math::Camera>,
+        Katz::Render::DirectionalShadowCascadeCount
+    > fittedDirectionalCameras{};
+
+    std::array<
+        Katz::Math::CameraDesc,
+        Katz::Render::DirectionalShadowCascadeCount
+    > fittedDirectionalCameraDescs{};
+
+    for (std::size_t cascade = 0U;
+         cascade < Katz::Render::DirectionalShadowCascadeCount;
+         ++cascade)
+    {
+        const auto& range = fittedCascadeRanges[cascade];
+
+        REQUIRE_OPERATION(
+            Katz::Render::BuildDirectionalShadowCascadeCameraDesc(
+                *fittedViewCamera,
+                fittedCascadeLightDirection,
+                range.nearDistance,
+                range.farDistance,
+                mapExtent,
+                fittedDirectionalCameraDescs[cascade],
+                error
+            ),
+            "Production cascade camera fitter should create a valid camera description."
+        );
+
+        const auto fittedCamera = Katz::Math::Camera::Create(
+            fittedDirectionalCameraDescs[cascade],
+            error
+        );
+
+        REQUIRE(
+            fittedCamera.has_value(),
+            "Fitted directional cascade camera should be valid."
+        );
+
+        fittedDirectionalCameras[cascade].emplace(*fittedCamera);
+
+        // Shadow sampling uses the raw runtime view-projection matrix.
+        // BuildCameraUniformData applies the Vulkan Y flip only to caster
+        // rasterization, matching the runtime's shader sampling convention.
+        sceneShadowData.directionalLightViewProjection[cascade] =
+            fittedCamera->GetViewProjectionMatrix().Data();
+    }
+
+    sceneShadowData.directionalCascadeSplits = {
+        fittedCascadeSplits[0],
+        fittedCascadeSplits[1],
+        fittedCascadeSplits[2],
+        fittedCascadeBlendFraction
+    };
+
+    sceneLightingData.lighting.lightDirection = {
+        fittedCascadeLightDirection.x,
+        fittedCascadeLightDirection.y,
+        fittedCascadeLightDirection.z,
+        0.0F
+    };
+    sceneLightingData.lighting.lightColorIntensity = {
+        1.0F, 1.0F, 1.0F, 1.0F
+    };
+    sceneLightingData.lighting.surfaceResponse = {
+        0.0F, 1.0F, 0.0F, 0.0F
+    };
+
+    Katz::Render::CameraUniformData fittedReceiverCameraData{};
+
+    REQUIRE_OPERATION(
+        Katz::Render::BuildCameraUniformData(
+            *fittedViewCamera,
+            fittedReceiverCameraData,
+            error
+        ),
+        "Runtime view camera uniform data should build."
+    );
+
+    sceneCameraData = fittedReceiverCameraData;
+
+    REQUIRE_OPERATION(
+        device.WriteBuffer(
+            uniformBuffer.handle,
+            0U,
+            std::as_bytes(std::span{&sceneLightingData, 1U}),
+            error
+        ) &&
+        device.WriteBuffer(
+            sceneShadowBuffer.handle,
+            0U,
+            std::as_bytes(std::span{&sceneShadowData, 1U}),
+            error
+        ),
+        "Fitted cascade lighting and matrices should upload."
+    );
+
+    // Initialize every directional depth image before sampling any of them.
+    for (std::size_t cascade = 0U;
+         cascade < Katz::Render::DirectionalShadowCascadeCount;
+         ++cascade)
+    {
+        REQUIRE_OPERATION(
+            clearDirectionalCascade(cascade, 1.0F),
+            "Fitted cascade depth map should initialize as fully lit."
+        );
+    }
+
+    // Render a real square caster into each fitted orthographic camera.
+    // The receiver is placed at the center of that cascade's perspective
+    // slice, and the caster is offset toward the directional light.
+    for (std::size_t cascade = 0U;
+         cascade < Katz::Render::DirectionalShadowCascadeCount;
+         ++cascade)
+    {
+        const auto& range = fittedCascadeRanges[cascade];
+        const auto& cascadeCamera =
+            *fittedDirectionalCameras[cascade];
+        const auto& cascadeCameraDesc =
+            fittedDirectionalCameraDescs[cascade];
+
+        const float receiverViewDepth =
+            (range.nearDistance + range.farDistance) * 0.5F;
+
+        const Katz::Math::Vector3 receiverPosition =
+            fittedViewCamera->GetPosition() +
+            fittedViewCamera->GetForward() * receiverViewDepth;
+
+        // The scene triangle is centered at local Z=0.5.
+        Katz::Math::Transform3D receiverTransform{};
+        receiverTransform.position = {
+            receiverPosition.x,
+            receiverPosition.y,
+            receiverPosition.z - 0.5F
+        };
+        sceneObjectData.model = receiverTransform.GetMatrix().Data();
+
+        const float worldUnitsPerTexel =
+            cascadeCameraDesc.orthographicWidth /
+            static_cast<float>(mapExtent);
+
+        const float casterHalfExtent = worldUnitsPerTexel * 3.0F;
+        const float casterScale = casterHalfExtent / 0.18F;
+
+        // This normalized orthographic depth offset is 0.01, comfortably
+        // greater than the production directional minimum bias of 0.0002.
+        const float casterLightOffset =
+            cascadeCameraDesc.farPlane * 0.01F;
+
+        Katz::Math::Transform3D casterTransform{};
+        casterTransform.position =
+            receiverPosition +
+            fittedCascadeLightDirection * casterLightOffset;
+        casterTransform.scale = {
+            casterScale,
+            casterScale,
+            1.0F
+        };
+
+        Katz::Render::ObjectUniformData casterObjectData{};
+        casterObjectData.model = casterTransform.GetMatrix().Data();
+
+        Katz::Render::CameraUniformData casterCameraData{};
+
+        REQUIRE_OPERATION(
+            Katz::Render::BuildCameraUniformData(
+                cascadeCamera,
+                casterCameraData,
+                error
+            ),
+            "Fitted orthographic cascade camera uniforms should build."
+        );
+
+        REQUIRE_OPERATION(
+            device.WriteBuffer(
+                sceneCameraBuffer.handle,
+                0U,
+                std::as_bytes(std::span{&casterCameraData, 1U}),
+                error
+            ) &&
+            device.WriteBuffer(
+                sceneObjectBuffer.handle,
+                0U,
+                std::as_bytes(std::span{&casterObjectData, 1U}),
+                error
+            ),
+            "Fitted cascade caster camera and object uniforms should upload."
+        );
+
+        REQUIRE_OPERATION(
+            device.BeginFrame(error),
+            "Fitted cascade caster frame should begin."
+        );
+
+        const bool cascadeDrawOk =
+            device.BindRenderTarget(depthTargets[6U + cascade], error) &&
+            device.SetViewport(mapViewport, error) &&
+            device.SetScissor(mapScissor, error) &&
+            device.ClearColor({0.0F, 0.0F, 0.0F, 1.0F}, error) &&
+            device.ClearDepth(1.0F, error) &&
+            device.BindGraphicsPipeline(shadowCasterPipeline.handle, error) &&
+            device.BindDescriptorSet(0U, sceneCameraSet.handle, error) &&
+            device.BindDescriptorSet(1U, sceneObjectSet.handle, error) &&
+            device.BindVertexBuffer(
+                shadowCasterBuffer.handle,
+                0U,
+                error
+            ) &&
+            device.Draw(6U, 1U, 0U, 0U, error);
+
+        if (!cascadeDrawOk)
+        {
+            std::string abortError;
+            device.AbortFrame(abortError);
+            error += " Fitted cascade caster rendering failed.";
+            if (!abortError.empty())
+            {
+                error += " " + abortError;
+            }
+            return EXIT_FAILURE;
+        }
+
+        REQUIRE_OPERATION(
+            device.EndFrame(error),
+            "Fitted cascade caster frame should end."
+        );
+
+        // The production scene shader now samples the newly rendered map
+        // using the matching fitted matrix and the real perspective depth.
+        REQUIRE_OPERATION(
+            renderProductionScene(),
+            "Production scene should render the fitted cascade receiver."
+        );
+
+        REQUIRE(
+            checkPixel(
+                cascadeTestCenterX,
+                cascadeTestCenterY,
+                {0U, 0U, 0U, 255U},
+                12U,
+                std::string("Real fitted cascade caster shadow, cascade ") +
+                    std::to_string(cascade)
+            ),
+            "Each fitted directional cascade should shadow its real receiver."
+        );
+
+        std::cout
+            << "[PASS] Real fitted directional cascade "
+            << cascade
+            << " caster and receiver at view depth "
+            << receiverViewDepth << ".\n";
+    }
+
+    std::cout
+        << "[PASS] All three fitted directional cascade cameras render and sample real shadows.\n";
+
+    // Restore the identity-matrix fixtures used by the remaining tests.
+    sceneCameraData = savedFittedCascadeSceneCameraData;
+    sceneObjectData = savedFittedCascadeSceneObjectData;
+    sceneShadowData = savedFittedCascadeShadowData;
+    sceneLightingData = savedFittedCascadeLightingData;
+
+    REQUIRE_OPERATION(
+        device.WriteBuffer(
+            uniformBuffer.handle,
+            0U,
+            std::as_bytes(std::span{&sceneLightingData, 1U}),
+            error
+        ) &&
+        device.WriteBuffer(
+            sceneShadowBuffer.handle,
+            0U,
+            std::as_bytes(std::span{&sceneShadowData, 1U}),
+            error
+        ),
+        "Original cascade regression uniforms should be restored."
+    );
 
     // Render actual caster geometry into directional cascade zero using
     // the same depth-only pipeline as the runtime.
