@@ -1645,6 +1645,73 @@ int main()
         return device.EndFrame(error);
     };
 
+    // Render the matching sloped triangle into a point-light face using
+    // its actual perspective camera and the production depth-only pipeline.
+    const auto renderSlopedPointShadowCasterFace =
+        [&](std::size_t face) -> bool
+    {
+        if (face >= 6U || !pointShadowCameras[face].has_value())
+        {
+            return false;
+        }
+
+        Katz::Render::CameraUniformData casterCameraData{};
+        if (!Katz::Render::BuildCameraUniformData(
+                *pointShadowCameras[face],
+                casterCameraData,
+                error
+            ))
+        {
+            return false;
+        }
+
+        if (!device.WriteBuffer(
+                sceneCameraBuffer.handle,
+                0U,
+                std::as_bytes(std::span{&casterCameraData, 1U}),
+                error
+            ) ||
+            !device.WriteBuffer(
+                sceneObjectBuffer.handle,
+                0U,
+                std::as_bytes(std::span{&sceneObjectData, 1U}),
+                error
+            ))
+        {
+            return false;
+        }
+
+        if (!device.BeginFrame(error))
+        {
+            return false;
+        }
+
+        const bool drawOk =
+            device.BindRenderTarget(depthTargets[face], error) &&
+            device.SetViewport(mapViewport, error) &&
+            device.SetScissor(mapScissor, error) &&
+            device.ClearColor({0.0F, 0.0F, 0.0F, 1.0F}, error) &&
+            device.ClearDepth(1.0F, error) &&
+            device.BindGraphicsPipeline(shadowCasterPipeline.handle, error) &&
+            device.BindDescriptorSet(0U, sceneCameraSet.handle, error) &&
+            device.BindDescriptorSet(1U, sceneObjectSet.handle, error) &&
+            device.BindVertexBuffer(
+                slopedShadowCasterBuffer.handle,
+                0U,
+                error
+            ) &&
+            device.Draw(3U, 1U, 0U, 0U, error);
+
+        if (!drawOk)
+        {
+            std::string abortError;
+            device.AbortFrame(abortError);
+            return false;
+        }
+
+        return device.EndFrame(error);
+    };
+
     const auto configurePointLightForFace = [&](std::size_t face) -> bool
     {
         if (face >= pointLightPositions.size())
@@ -2379,6 +2446,92 @@ int main()
 
             std::cout
                 << "[PASS] Point-shadow angle-dependent bias protects sloped receivers.\n";
+        }
+
+        // Measure self-shadowing from matching sloped geometry rendered
+        // through the real point-light perspective depth pipeline.
+        if (face == 5U)
+        {
+            const float sceneCenterNdcY =
+                (2.0F * (static_cast<float>(sceneCenterY) + 0.5F) /
+                    static_cast<float>(TargetHeight)) - 1.0F;
+
+            const Katz::Math::Vector3 slopedPointReceiverPosition{
+                sceneCenterNdcX,
+                sceneCenterNdcY,
+                0.5F + slopedDepthGradient * sceneCenterNdcX
+            };
+
+            const Katz::Math::Vector3 slopedReceiverNormal{
+                -0.8660254F, 0.0F, 0.5F
+            };
+
+            Katz::Math::Vector3 pointDirectionToLight{};
+            REQUIRE(
+                Katz::Math::TryNormalize(
+                    activePointLightPosition - slopedPointReceiverPosition,
+                    pointDirectionToLight
+                ),
+                "Sloped point receiver light direction should be normalizable."
+            );
+
+            const float slopedPointDiffuse =
+                Katz::Math::Dot(
+                    slopedReceiverNormal,
+                    pointDirectionToLight
+                );
+
+            REQUIRE(
+                slopedPointDiffuse > 0.0F,
+                "Sloped point receiver should face the light."
+            );
+
+            REQUIRE_OPERATION(
+                renderSlopedPointShadowCasterFace(face),
+                "Production point-shadow pipeline should render the sloped caster."
+            );
+
+            REQUIRE_OPERATION(
+                renderProductionScene(false, true),
+                "Production scene should render the matching sloped point receiver."
+            );
+
+            // Nearest sampling and the directional slope produce one lit
+            // PCF column out of four weighted columns: 25% visibility.
+            constexpr float expectedSlopedPointPcfVisibility = 0.25F;
+            const unsigned int expectedSlopedPointSelfShadowBrightness =
+                static_cast<unsigned int>(
+                    slopedPointDiffuse *
+                    expectedSlopedPointPcfVisibility *
+                    255.0F + 0.5F
+                );
+
+            REQUIRE(
+                expectedSlopedPointSelfShadowBrightness >= 31U &&
+                    expectedSlopedPointSelfShadowBrightness <= 33U,
+                "Sloped point self-shadow brightness should match the weighted PCF calculation."
+            );
+
+            REQUIRE(
+                checkPixel(
+                    sceneCenterX,
+                    sceneCenterY,
+                    {
+                        expectedSlopedPointSelfShadowBrightness,
+                        expectedSlopedPointSelfShadowBrightness,
+                        expectedSlopedPointSelfShadowBrightness,
+                        255U
+                    },
+                    16U,
+                    "Real sloped point caster and receiver self-shadow profile"
+                ),
+                "Matching sloped point geometry should produce the expected partial PCF self-shadow profile."
+            );
+
+            std::cout
+                << "[PASS] Real sloped point caster produces "
+                << expectedSlopedPointSelfShadowBrightness
+                << "/255 self-shadow PCF brightness.\n";
         }
 
         // A caster on the selected face must shadow the receiver.
