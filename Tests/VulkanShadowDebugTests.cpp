@@ -2091,7 +2091,8 @@ int main()
         "Spotlight lighting and camera uniforms should upload."
     );
 
-    const auto clearSpotlightShadow = [&]() -> bool
+    const auto clearSpotlightShadowAtDepth =
+        [&](float depth) -> bool
     {
         if (!device.BeginFrame(error))
         {
@@ -2103,7 +2104,7 @@ int main()
             device.SetViewport(mapViewport, error) &&
             device.SetScissor(mapScissor, error) &&
             device.ClearColor({0.0F, 0.0F, 0.0F, 1.0F}, error) &&
-            device.ClearDepth(1.0F, error);
+            device.ClearDepth(depth, error);
 
         if (!clearOk)
         {
@@ -2113,6 +2114,11 @@ int main()
         }
 
         return device.EndFrame(error);
+    };
+
+    const auto clearSpotlightShadow = [&]() -> bool
+    {
+        return clearSpotlightShadowAtDepth(1.0F);
     };
 
     REQUIRE_OPERATION(
@@ -2135,6 +2141,79 @@ int main()
         ),
         "Receiver inside an unobstructed spotlight cone should be illuminated."
     );
+
+    // Derive the receiver depth from the actual production spotlight camera.
+    // The +Z receiver normal faces the light, giving the minimum 0.00025 bias.
+    const Katz::Math::Vector4 spotlightReceiverClip =
+        spotlightCamera->GetViewProjectionMatrix().Transform({
+            0.0F, 0.0F, 0.5F, 1.0F
+        });
+
+    REQUIRE(
+        std::isfinite(spotlightReceiverClip.w) &&
+            spotlightReceiverClip.w > 0.0001F,
+        "The spotlight receiver should be in front of the camera."
+    );
+
+    const float spotlightReceiverDepth =
+        spotlightReceiverClip.z / spotlightReceiverClip.w;
+
+    REQUIRE(
+        std::isfinite(spotlightReceiverDepth) &&
+            spotlightReceiverDepth > 0.0F &&
+            spotlightReceiverDepth < 1.0F,
+        "The spotlight receiver depth should be inside the clip range."
+    );
+
+    REQUIRE_OPERATION(
+        clearSpotlightShadowAtDepth(
+            spotlightReceiverDepth - 0.0001F
+        ),
+        "Small spotlight depth-offset fixture should initialize."
+    );
+
+    REQUIRE_OPERATION(
+        renderProductionScene(),
+        "Scene should render the small spotlight depth offset."
+    );
+
+    REQUIRE(
+        checkPixel(
+            sceneCenterX,
+            sceneCenterY,
+            {255U, 255U, 255U, 255U},
+            8U,
+            "Spotlight acne suppression at depth offset 0.0001"
+        ),
+        "A spotlight depth discrepancy smaller than the bias should remain lit."
+    );
+
+    REQUIRE_OPERATION(
+        clearSpotlightShadowAtDepth(
+            spotlightReceiverDepth - 0.0005F
+        ),
+        "Large spotlight depth-offset fixture should initialize."
+    );
+
+    REQUIRE_OPERATION(
+        renderProductionScene(),
+        "Scene should render the large spotlight depth offset."
+    );
+
+    REQUIRE(
+        checkPixel(
+            sceneCenterX,
+            sceneCenterY,
+            {0U, 0U, 0U, 255U},
+            5U,
+            "Spotlight shadow retention at depth offset 0.0005"
+        ),
+        "A spotlight depth discrepancy larger than the bias should remain shadowed."
+    );
+
+    std::cout
+        << "[PASS] Spotlight shadow bias suppresses small depth errors "
+        << "without erasing larger shadows.\n";
 
     // A small real caster sits halfway between the light and receiver.
     // Reducing its scale leaves a nearby receiver pixel outside its shadow.
