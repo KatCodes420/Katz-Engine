@@ -3035,6 +3035,116 @@ int main()
         return device.EndFrame(error);
     };
 
+    // Render the same sloped triangle into the spotlight depth map
+    // using the production spotlight camera and depth-only pipeline.
+    const auto renderSlopedSpotlightShadowCaster = [&]() -> bool
+    {
+        Katz::Render::CameraUniformData casterCameraData{};
+        if (!Katz::Render::BuildCameraUniformData(
+                *spotlightCamera,
+                casterCameraData,
+                error
+            ))
+        {
+            return false;
+        }
+
+        if (!device.WriteBuffer(
+                sceneCameraBuffer.handle,
+                0U,
+                std::as_bytes(std::span{&casterCameraData, 1U}),
+                error
+            ) ||
+            !device.WriteBuffer(
+                sceneObjectBuffer.handle,
+                0U,
+                std::as_bytes(std::span{&sceneObjectData, 1U}),
+                error
+            ))
+        {
+            return false;
+        }
+
+        if (!device.BeginFrame(error))
+        {
+            return false;
+        }
+
+        const bool drawOk =
+            device.BindRenderTarget(depthTargets[9U], error) &&
+            device.SetViewport(mapViewport, error) &&
+            device.SetScissor(mapScissor, error) &&
+            device.ClearColor({0.0F, 0.0F, 0.0F, 1.0F}, error) &&
+            device.ClearDepth(1.0F, error) &&
+            device.BindGraphicsPipeline(shadowCasterPipeline.handle, error) &&
+            device.BindDescriptorSet(0U, sceneCameraSet.handle, error) &&
+            device.BindDescriptorSet(1U, sceneObjectSet.handle, error) &&
+            device.BindVertexBuffer(
+                slopedShadowCasterBuffer.handle,
+                0U,
+                error
+            ) &&
+            device.Draw(3U, 1U, 0U, 0U, error);
+
+        if (!drawOk)
+        {
+            std::string abortError;
+            device.AbortFrame(abortError);
+            return false;
+        }
+
+        return device.EndFrame(error);
+    };
+
+    // Measure real spotlight self-shadowing with identical sloped caster
+    // and receiver geometry through the production pipelines.
+    REQUIRE_OPERATION(
+        renderSlopedSpotlightShadowCaster(),
+        "Production spotlight depth pipeline should render the sloped caster."
+    );
+
+    REQUIRE_OPERATION(
+        renderProductionScene(false, true),
+        "Production scene should render the matching sloped spotlight receiver."
+    );
+
+    // At this projection scale, the two farther PCF columns remain lit
+    // while the nearer column is shadowed: 75% weighted visibility.
+    constexpr float expectedSlopedSpotlightPcfVisibility = 0.75F;
+    const unsigned int expectedSlopedSpotlightSelfShadowBrightness =
+        static_cast<unsigned int>(
+            spotlightNormalLightDot *
+            expectedSlopedSpotlightPcfVisibility *
+            255.0F + 0.5F
+        );
+
+    REQUIRE(
+        expectedSlopedSpotlightSelfShadowBrightness >= 95U &&
+            expectedSlopedSpotlightSelfShadowBrightness <= 98U,
+        "Sloped spotlight self-shadow brightness should match the weighted PCF calculation."
+    );
+
+    REQUIRE(
+        checkPixel(
+            sceneCenterX,
+            sceneCenterY,
+            {
+                expectedSlopedSpotlightSelfShadowBrightness,
+                expectedSlopedSpotlightSelfShadowBrightness,
+                expectedSlopedSpotlightSelfShadowBrightness,
+                255U
+            },
+            16U,
+            "Real sloped spotlight caster and receiver self-shadow profile"
+        ),
+        "Matching sloped spotlight geometry should produce the expected partial PCF self-shadow profile."
+    );
+
+    std::cout
+        << "[PASS] Real sloped spotlight caster produces "
+        << expectedSlopedSpotlightSelfShadowBrightness
+        << "/255 self-shadow PCF brightness.\n";
+
     REQUIRE_OPERATION(
         renderSpotlightShadowCaster(),
         "Production depth-only pipeline should render the spotlight caster."
