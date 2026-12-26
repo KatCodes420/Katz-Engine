@@ -1,3 +1,4 @@
+#include <Katz/Render/RenderUniforms.hpp>
 #include <Katz/Render/VulkanRenderDevice.hpp>
 
 #include <array>
@@ -30,6 +31,62 @@ namespace
         float u;
         float v;
     };
+
+    struct SceneVertex final
+    {
+        float x, y, z;
+        float r, g, b;
+        float nx, ny, nz;
+    };
+
+    struct ShadowCasterVertex final
+    {
+        float x, y, z;
+    };
+
+    struct alignas(16) SceneLightingBlockData final
+    {
+        Katz::Render::LightingUniformData lighting{};
+        std::array<float, 4U> shadowDebugSettings{};
+    };
+
+    struct alignas(16) SceneShadowCameraBlockData final
+    {
+        std::array<std::array<float, 16U>, 3U>
+            directionalLightViewProjection{};
+        std::array<float, 4U> directionalCascadeSplits{};
+        std::array<float, 4U> pointLightPositionRange{};
+        std::array<std::array<float, 16U>, 6U>
+            pointLightViewProjection{};
+        std::array<float, 16U> spotLightViewProjection{};
+        std::array<float, 4U> spotLightPositionRange{};
+    };
+
+    static_assert(sizeof(Katz::Render::CameraUniformData) == 80U);
+    static_assert(sizeof(Katz::Render::ObjectUniformData) == 64U);
+    static_assert(sizeof(SceneLightingBlockData) == 512U);
+    static_assert(
+        offsetof(SceneLightingBlockData, shadowDebugSettings) == 496U
+    );
+    static_assert(sizeof(SceneShadowCameraBlockData) == 688U);
+    static_assert(
+        offsetof(SceneShadowCameraBlockData, directionalCascadeSplits) == 192U
+    );
+    static_assert(
+        offsetof(SceneShadowCameraBlockData, pointLightViewProjection) == 224U
+    );
+    static_assert(
+        offsetof(SceneShadowCameraBlockData, spotLightViewProjection) == 608U
+    );
+
+    void SetIdentity(std::array<float, 16U>& matrix)
+    {
+        matrix.fill(0.0F);
+        matrix[0] = 1.0F;
+        matrix[5] = 1.0F;
+        matrix[10] = 1.0F;
+        matrix[15] = 1.0F;
+    }
 
     bool Check(bool condition, const std::string& message)
     {
@@ -138,7 +195,7 @@ int main()
     RenderDeviceDesc deviceDesc{};
     deviceDesc.applicationName = "Katz Vulkan Shadow Debug Tests";
     deviceDesc.maximumBufferBytes = 8192U;
-    deviceDesc.maximumGraphicsPipelineCount = 2U;
+    deviceDesc.maximumGraphicsPipelineCount = 4U;
     deviceDesc.maximumRenderTargetCount = 16U;
 
     REQUIRE_OPERATION(
@@ -182,6 +239,44 @@ int main()
         "Cascade debug test fragment SPIR-V should load."
     );
 
+    std::vector<std::uint32_t> sceneVertexSpirv;
+    std::vector<std::uint32_t> sceneFragmentSpirv;
+    std::vector<std::uint32_t> shadowVertexSpirv;
+    std::vector<std::uint32_t> shadowFragmentSpirv;
+
+    REQUIRE_OPERATION(
+        LoadSpirv(
+            shaderDirectory / "scene.vert.spv",
+            sceneVertexSpirv,
+            error
+        ),
+        "Production scene vertex SPIR-V should load."
+    );
+    REQUIRE_OPERATION(
+        LoadSpirv(
+            shaderDirectory / "scene.frag.spv",
+            sceneFragmentSpirv,
+            error
+        ),
+        "Production scene fragment SPIR-V should load."
+    );
+    REQUIRE_OPERATION(
+        LoadSpirv(
+            shaderDirectory / "shadow.vert.spv",
+            shadowVertexSpirv,
+            error
+        ),
+        "Production shadow vertex SPIR-V should load."
+    );
+    REQUIRE_OPERATION(
+        LoadSpirv(
+            shaderDirectory / "shadow.frag.spv",
+            shadowFragmentSpirv,
+            error
+        ),
+        "Production shadow fragment SPIR-V should load."
+    );
+
     ShaderDesc vertexShaderDesc{};
     vertexShaderDesc.stage = ShaderStage::Vertex;
 
@@ -210,6 +305,47 @@ int main()
         "Cascade test fragment shader should be created."
     );
 
+    ShaderDesc sceneVertexShaderDesc{};
+    sceneVertexShaderDesc.stage = ShaderStage::Vertex;
+    ShaderDesc sceneFragmentShaderDesc{};
+    sceneFragmentShaderDesc.stage = ShaderStage::Fragment;
+
+    const ShaderCreateResult sceneVertexShader = device.CreateShader(
+        sceneVertexShaderDesc,
+        std::as_bytes(std::span{sceneVertexSpirv})
+    );
+    const ShaderCreateResult sceneFragmentShader = device.CreateShader(
+        sceneFragmentShaderDesc,
+        std::as_bytes(std::span{sceneFragmentSpirv})
+    );
+
+    REQUIRE_CREATED(
+        sceneVertexShader,
+        "Production scene vertex shader should be created."
+    );
+    REQUIRE_CREATED(
+        sceneFragmentShader,
+        "Production scene fragment shader should be created."
+    );
+
+    const ShaderCreateResult shadowVertexShader = device.CreateShader(
+        sceneVertexShaderDesc,
+        std::as_bytes(std::span{shadowVertexSpirv})
+    );
+    const ShaderCreateResult shadowFragmentShader = device.CreateShader(
+        sceneFragmentShaderDesc,
+        std::as_bytes(std::span{shadowFragmentSpirv})
+    );
+
+    REQUIRE_CREATED(
+        shadowVertexShader,
+        "Production shadow vertex shader should be created."
+    );
+    REQUIRE_CREATED(
+        shadowFragmentShader,
+        "Production shadow fragment shader should be created."
+    );
+
     // Create ten real sampled D32 depth textures. Each receives a
     // different known clear value, allowing the shader's map selection
     // and depth conversion to be checked using rendered pixels.
@@ -221,7 +357,7 @@ int main()
     std::array<TextureHandle, ShadowMapCount> depthTextures{};
     std::array<RenderTargetHandle, ShadowMapCount> depthTargets{};
 
-    constexpr std::uint32_t mapExtent = 8U;
+    constexpr std::uint32_t mapExtent = 64U;
 
     for (std::size_t index = 0U; index < ShadowMapCount; ++index)
     {
@@ -434,6 +570,167 @@ int main()
         "Both shadow debug descriptor sets should be complete."
     );
 
+    // Production scene uniform data. The camera and object transforms are
+    // identity matrices; the receiver is inside directional cascade zero.
+    CameraUniformData sceneCameraData{};
+    SetIdentity(sceneCameraData.viewProjection);
+    sceneCameraData.cameraPosition = {0.0F, 0.0F, 2.0F, 1.0F};
+
+    ObjectUniformData sceneObjectData{};
+    SetIdentity(sceneObjectData.model);
+
+    SceneLightingBlockData sceneLightingData{};
+    sceneLightingData.lighting.lightDirection = {
+        0.0F, 0.0F, 1.0F, 0.0F
+    };
+    sceneLightingData.lighting.lightColorIntensity = {
+        1.0F, 1.0F, 1.0F, 1.0F
+    };
+    // Ambient = 0, diffuse = 1, point-light count = 0,
+    // spotlight count = 0. This isolates directional shadow visibility.
+    sceneLightingData.lighting.surfaceResponse = {
+        0.0F, 1.0F, 0.0F, 0.0F
+    };
+    sceneLightingData.shadowDebugSettings = {
+        0.0F, 0.0F, 0.0F, 0.0F
+    };
+
+    SceneShadowCameraBlockData sceneShadowData{};
+    for (auto& matrix : sceneShadowData.directionalLightViewProjection)
+    {
+        SetIdentity(matrix);
+    }
+    for (auto& matrix : sceneShadowData.pointLightViewProjection)
+    {
+        SetIdentity(matrix);
+    }
+    SetIdentity(sceneShadowData.spotLightViewProjection);
+    sceneShadowData.directionalCascadeSplits = {
+        12.0F, 36.0F, 90.0F, 0.10F
+    };
+    sceneShadowData.pointLightPositionRange = {
+        0.0F, 0.0F, 0.0F, 10.0F
+    };
+    sceneShadowData.spotLightPositionRange = {
+        0.0F, 0.0F, 0.0F, 10.0F
+    };
+
+    BufferDesc sceneCameraBufferDesc{};
+    sceneCameraBufferDesc.sizeBytes = sizeof(sceneCameraData);
+    sceneCameraBufferDesc.usage = BufferUsage::Uniform;
+    sceneCameraBufferDesc.dynamic = true;
+    const BufferCreateResult sceneCameraBuffer = device.CreateBuffer(
+        sceneCameraBufferDesc,
+        std::as_bytes(std::span{&sceneCameraData, 1U})
+    );
+    REQUIRE_CREATED(
+        sceneCameraBuffer,
+        "Production scene camera buffer should be created."
+    );
+
+    BufferDesc sceneObjectBufferDesc{};
+    sceneObjectBufferDesc.sizeBytes = sizeof(sceneObjectData);
+    sceneObjectBufferDesc.usage = BufferUsage::Uniform;
+    sceneObjectBufferDesc.dynamic = true;
+    const BufferCreateResult sceneObjectBuffer = device.CreateBuffer(
+        sceneObjectBufferDesc,
+        std::as_bytes(std::span{&sceneObjectData, 1U})
+    );
+    REQUIRE_CREATED(
+        sceneObjectBuffer,
+        "Production scene object buffer should be created."
+    );
+
+    BufferDesc sceneShadowBufferDesc{};
+    sceneShadowBufferDesc.sizeBytes = sizeof(sceneShadowData);
+    sceneShadowBufferDesc.usage = BufferUsage::Uniform;
+    sceneShadowBufferDesc.dynamic = true;
+    const BufferCreateResult sceneShadowBuffer = device.CreateBuffer(
+        sceneShadowBufferDesc,
+        std::as_bytes(std::span{&sceneShadowData, 1U})
+    );
+    REQUIRE_CREATED(
+        sceneShadowBuffer,
+        "Production scene shadow-camera buffer should be created."
+    );
+
+    DescriptorSetLayoutDesc sceneVertexLayoutDesc{};
+    sceneVertexLayoutDesc.bindings = {{
+        0U,
+        DescriptorResourceType::UniformBuffer,
+        ShaderStageFlags::Vertex,
+        1U
+    }};
+    const DescriptorSetLayoutCreateResult sceneVertexLayout =
+        device.CreateDescriptorSetLayout(sceneVertexLayoutDesc);
+    REQUIRE_CREATED(
+        sceneVertexLayout,
+        "Production scene vertex uniform layout should be created."
+    );
+
+    DescriptorSetLayoutDesc sceneShadowLayoutDesc{};
+    sceneShadowLayoutDesc.bindings = {{
+        0U,
+        DescriptorResourceType::UniformBuffer,
+        ShaderStageFlags::Fragment,
+        1U
+    }};
+    const DescriptorSetLayoutCreateResult sceneShadowLayout =
+        device.CreateDescriptorSetLayout(sceneShadowLayoutDesc);
+    REQUIRE_CREATED(
+        sceneShadowLayout,
+        "Production scene shadow uniform layout should be created."
+    );
+
+    const DescriptorSetCreateResult sceneCameraSet =
+        device.CreateDescriptorSet(sceneVertexLayout.handle);
+    const DescriptorSetCreateResult sceneObjectSet =
+        device.CreateDescriptorSet(sceneVertexLayout.handle);
+    const DescriptorSetCreateResult sceneShadowSet =
+        device.CreateDescriptorSet(sceneShadowLayout.handle);
+
+    REQUIRE_CREATED(
+        sceneCameraSet,
+        "Production scene camera descriptor set should be created."
+    );
+    REQUIRE_CREATED(
+        sceneObjectSet,
+        "Production scene object descriptor set should be created."
+    );
+    REQUIRE_CREATED(
+        sceneShadowSet,
+        "Production scene shadow descriptor set should be created."
+    );
+
+    REQUIRE_OPERATION(
+        device.WriteDescriptorBuffer(
+            sceneCameraSet.handle, 0U, 0U,
+            sceneCameraBuffer.handle, 0U, sizeof(sceneCameraData), error
+        ),
+        "Production scene camera descriptor should be written."
+    );
+    REQUIRE_OPERATION(
+        device.WriteDescriptorBuffer(
+            sceneObjectSet.handle, 0U, 0U,
+            sceneObjectBuffer.handle, 0U, sizeof(sceneObjectData), error
+        ),
+        "Production scene object descriptor should be written."
+    );
+    REQUIRE_OPERATION(
+        device.WriteDescriptorBuffer(
+            sceneShadowSet.handle, 0U, 0U,
+            sceneShadowBuffer.handle, 0U, sizeof(sceneShadowData), error
+        ),
+        "Production scene shadow descriptor should be written."
+    );
+
+    REQUIRE(
+        device.IsDescriptorSetComplete(sceneCameraSet.handle) &&
+        device.IsDescriptorSetComplete(sceneObjectSet.handle) &&
+        device.IsDescriptorSetComplete(sceneShadowSet.handle),
+        "Production scene uniform descriptor sets should be complete."
+    );
+
     GraphicsPipelineDesc pipelineDesc{};
     pipelineDesc.vertexShader = vertexShader.handle;
     pipelineDesc.fragmentShader = fragmentShader.handle;
@@ -479,6 +776,120 @@ int main()
     REQUIRE_CREATED(
         cascadeTestPipeline,
         "Cascade color test graphics pipeline should be created."
+    );
+
+    // Third pipeline: the actual production scene vertex and fragment shaders.
+    GraphicsPipelineDesc scenePipelineDesc{};
+    scenePipelineDesc.vertexShader = sceneVertexShader.handle;
+    scenePipelineDesc.fragmentShader = sceneFragmentShader.handle;
+    scenePipelineDesc.topology = PrimitiveTopology::TriangleList;
+    scenePipelineDesc.vertexInput.strideBytes = sizeof(SceneVertex);
+    scenePipelineDesc.vertexInput.attributes = {
+        {
+            0U,
+            VertexAttributeFormat::Float32x3,
+            static_cast<std::uint32_t>(offsetof(SceneVertex, x))
+        },
+        {
+            1U,
+            VertexAttributeFormat::Float32x3,
+            static_cast<std::uint32_t>(offsetof(SceneVertex, r))
+        },
+        {
+            2U,
+            VertexAttributeFormat::Float32x3,
+            static_cast<std::uint32_t>(offsetof(SceneVertex, nx))
+        }
+    };
+    scenePipelineDesc.rasterization.cullMode = CullMode::None;
+    scenePipelineDesc.depthState.testEnable = false;
+    scenePipelineDesc.depthState.writeEnable = false;
+    scenePipelineDesc.colorBlend.enabled = false;
+    scenePipelineDesc.descriptorSetLayouts = {
+        sceneVertexLayout.handle,
+        sceneVertexLayout.handle,
+        lightingLayout.handle,
+        sceneShadowLayout.handle,
+        shadowLayout.handle
+    };
+
+    const GraphicsPipelineCreateResult scenePipeline =
+        device.CreateGraphicsPipeline(scenePipelineDesc);
+    REQUIRE_CREATED(
+        scenePipeline,
+        "Production scene graphics pipeline should be created."
+    );
+
+    constexpr std::array<SceneVertex, 3U> sceneVertices{{
+        {-0.80F, -0.80F, 0.50F, 1.0F, 1.0F, 1.0F, 0.0F, 0.0F, 1.0F},
+        { 0.80F, -0.80F, 0.50F, 1.0F, 1.0F, 1.0F, 0.0F, 0.0F, 1.0F},
+        { 0.00F,  0.80F, 0.50F, 1.0F, 1.0F, 1.0F, 0.0F, 0.0F, 1.0F}
+    }};
+
+    BufferDesc sceneVertexBufferDesc{};
+    sceneVertexBufferDesc.sizeBytes = sizeof(sceneVertices);
+    sceneVertexBufferDesc.usage = BufferUsage::Vertex;
+    const BufferCreateResult sceneVertexBuffer = device.CreateBuffer(
+        sceneVertexBufferDesc,
+        std::as_bytes(std::span{sceneVertices})
+    );
+    REQUIRE_CREATED(
+        sceneVertexBuffer,
+        "Production scene vertex buffer should be created."
+    );
+
+    // Match the runtime's depth-only shadow pipeline.
+    GraphicsPipelineDesc shadowCasterPipelineDesc{};
+    shadowCasterPipelineDesc.vertexShader = shadowVertexShader.handle;
+    shadowCasterPipelineDesc.fragmentShader = shadowFragmentShader.handle;
+    shadowCasterPipelineDesc.topology = PrimitiveTopology::TriangleList;
+    shadowCasterPipelineDesc.vertexInput.strideBytes =
+        sizeof(ShadowCasterVertex);
+    shadowCasterPipelineDesc.vertexInput.attributes = {{
+        0U,
+        VertexAttributeFormat::Float32x3,
+        static_cast<std::uint32_t>(offsetof(ShadowCasterVertex, x))
+    }};
+    shadowCasterPipelineDesc.rasterization.cullMode = CullMode::None;
+    shadowCasterPipelineDesc.depthState.testEnable = true;
+    shadowCasterPipelineDesc.depthState.writeEnable = true;
+    shadowCasterPipelineDesc.depthState.compareOperation =
+        CompareOperation::Less;
+    shadowCasterPipelineDesc.colorBlend.enabled = false;
+    shadowCasterPipelineDesc.colorBlend.writeMask = ColorWriteMask::None;
+    shadowCasterPipelineDesc.descriptorSetLayouts = {
+        sceneVertexLayout.handle,
+        sceneVertexLayout.handle
+    };
+
+    const GraphicsPipelineCreateResult shadowCasterPipeline =
+        device.CreateGraphicsPipeline(shadowCasterPipelineDesc);
+    REQUIRE_CREATED(
+        shadowCasterPipeline,
+        "Production depth-only shadow pipeline should be created."
+    );
+
+    // Two triangles form a small square in front of the receiver.
+    // The receiver is at depth 0.5; this caster is at depth 0.25.
+    constexpr std::array<ShadowCasterVertex, 6U> shadowCasterVertices{{
+        {-0.18F, -0.18F, 0.25F},
+        { 0.18F, -0.18F, 0.25F},
+        { 0.18F,  0.18F, 0.25F},
+        {-0.18F, -0.18F, 0.25F},
+        { 0.18F,  0.18F, 0.25F},
+        {-0.18F,  0.18F, 0.25F}
+    }};
+
+    BufferDesc shadowCasterBufferDesc{};
+    shadowCasterBufferDesc.sizeBytes = sizeof(shadowCasterVertices);
+    shadowCasterBufferDesc.usage = BufferUsage::Vertex;
+    const BufferCreateResult shadowCasterBuffer = device.CreateBuffer(
+        shadowCasterBufferDesc,
+        std::as_bytes(std::span{shadowCasterVertices})
+    );
+    REQUIRE_CREATED(
+        shadowCasterBuffer,
+        "Shadow caster vertex buffer should be created."
     );
 
     // Match the inset quad coordinates used by the runtime.
@@ -821,6 +1232,205 @@ int main()
 
     std::cout
         << "[PASS] Six cascade regions and blend/cutoff colors match expected pixels.\n";
+
+    // Upload the production lighting block. Set 2 in scene.frag uses the
+    // same 512-byte buffer and descriptor layout already created above.
+    REQUIRE_OPERATION(
+        device.WriteBuffer(
+            uniformBuffer.handle,
+            0U,
+            std::as_bytes(std::span{&sceneLightingData, 1U}),
+            error
+        ),
+        "Production scene lighting uniforms should upload."
+    );
+
+    const auto clearCascadeZero = [&](float depth) -> bool
+    {
+        if (!device.BeginFrame(error))
+        {
+            return false;
+        }
+
+        const bool clearOk =
+            device.BindRenderTarget(depthTargets[6U], error) &&
+            device.SetViewport(mapViewport, error) &&
+            device.SetScissor(mapScissor, error) &&
+            device.ClearColor({0.0F, 0.0F, 0.0F, 1.0F}, error) &&
+            device.ClearDepth(depth, error);
+
+        if (!clearOk)
+        {
+            std::string abortError;
+            device.AbortFrame(abortError);
+            return false;
+        }
+
+        return device.EndFrame(error);
+    };
+
+    const auto renderProductionScene = [&]() -> bool
+    {
+        if (!device.BeginFrame(error))
+        {
+            return false;
+        }
+
+        const bool drawOk =
+            device.BindRenderTarget(outputTarget.handle, error) &&
+            device.SetViewport(viewport, error) &&
+            device.SetScissor(scissor, error) &&
+            device.ClearColor({0.0F, 0.0F, 0.0F, 1.0F}, error) &&
+            device.BindGraphicsPipeline(scenePipeline.handle, error) &&
+            device.BindDescriptorSet(0U, sceneCameraSet.handle, error) &&
+            device.BindDescriptorSet(1U, sceneObjectSet.handle, error) &&
+            device.BindDescriptorSet(2U, lightingSet.handle, error) &&
+            device.BindDescriptorSet(3U, sceneShadowSet.handle, error) &&
+            device.BindDescriptorSet(4U, shadowSet.handle, error) &&
+            device.BindVertexBuffer(sceneVertexBuffer.handle, 0U, error) &&
+            device.Draw(3U, 1U, 0U, 0U, error);
+
+        if (!drawOk)
+        {
+            std::string abortError;
+            device.AbortFrame(abortError);
+            return false;
+        }
+
+        if (!device.EndFrame(error))
+        {
+            return false;
+        }
+
+        return device.ReadTexture(
+            outputTexture.handle,
+            std::span<std::byte>(pixels),
+            error
+        );
+    };
+
+    // Render actual caster geometry into directional cascade zero using
+    // the same depth-only pipeline as the runtime.
+    const auto renderShadowCaster = [&]() -> bool
+    {
+        if (!device.BeginFrame(error))
+        {
+            return false;
+        }
+
+        const bool drawOk =
+            device.BindRenderTarget(depthTargets[6U], error) &&
+            device.SetViewport(mapViewport, error) &&
+            device.SetScissor(mapScissor, error) &&
+            device.ClearColor({0.0F, 0.0F, 0.0F, 1.0F}, error) &&
+            device.ClearDepth(1.0F, error) &&
+            device.BindGraphicsPipeline(shadowCasterPipeline.handle, error) &&
+            device.BindDescriptorSet(0U, sceneCameraSet.handle, error) &&
+            device.BindDescriptorSet(1U, sceneObjectSet.handle, error) &&
+            device.BindVertexBuffer(shadowCasterBuffer.handle, 0U, error) &&
+            device.Draw(6U, 1U, 0U, 0U, error);
+
+        if (!drawOk)
+        {
+            std::string abortError;
+            device.AbortFrame(abortError);
+            return false;
+        }
+
+        return device.EndFrame(error);
+    };
+
+    constexpr std::uint32_t sceneCenterX = TargetWidth / 2U;
+    constexpr std::uint32_t sceneCenterY = TargetHeight / 2U;
+
+    // The production directional matrix is identity, so the receiver's
+    // projected depth is 0.5. A stored depth of 1.0 must be fully lit.
+    REQUIRE_OPERATION(
+        clearCascadeZero(1.0F),
+        "Fully-lit directional depth map should be initialized."
+    );
+
+    REQUIRE_OPERATION(
+        renderProductionScene(),
+        "Production scene should render using the fully-lit depth map."
+    );
+
+    REQUIRE(
+        checkPixel(
+            sceneCenterX,
+            sceneCenterY,
+            {255U, 255U, 255U, 255U},
+            5U,
+            "Production directional shadow fully-lit receiver"
+        ),
+        "A receiver in front of a clear depth map should be fully lit."
+    );
+
+    std::cout
+        << "[PASS] Production scene shader renders a fully-lit directional receiver.\n";
+
+    // A stored depth of zero is in front of the receiver. All nine PCF
+    // samples must therefore classify it as shadowed.
+    REQUIRE_OPERATION(
+        clearCascadeZero(0.0F),
+        "Fully-shadowed directional depth map should be initialized."
+    );
+
+    REQUIRE_OPERATION(
+        renderProductionScene(),
+        "Production scene should render using the fully-shadowed depth map."
+    );
+
+    REQUIRE(
+        checkPixel(
+            sceneCenterX,
+            sceneCenterY,
+            {0U, 0U, 0U, 255U},
+            5U,
+            "Production directional shadow fully-shadowed receiver"
+        ),
+        "A receiver behind the stored depth should be fully shadowed."
+    );
+
+    std::cout
+        << "[PASS] Production scene shader renders a fully-shadowed directional receiver.\n";
+
+    // Generate the cascade depth map by drawing the actual square caster.
+    REQUIRE_OPERATION(
+        renderShadowCaster(),
+        "Production shadow pipeline should render the square caster."
+    );
+
+    REQUIRE_OPERATION(
+        renderProductionScene(),
+        "Production scene should render using the generated caster depth map."
+    );
+
+    REQUIRE(
+        checkPixel(
+            sceneCenterX,
+            sceneCenterY,
+            {0U, 0U, 0U, 255U},
+            5U,
+            "Receiver directly beneath the rendered shadow caster"
+        ),
+        "A real caster should produce a dark receiver pixel beneath it."
+    );
+
+    REQUIRE(
+        checkPixel(
+            84U,
+            sceneCenterY,
+            {255U, 255U, 255U, 255U},
+            5U,
+            "Receiver outside the rendered shadow caster"
+        ),
+        "A receiver outside the caster projection should remain lit."
+    );
+
+    std::cout
+        << "[PASS] Real caster produces a shadow; outside receiver remains lit.\n";
+
     std::cout << "Katz.Render.VulkanShadowDebug: PASS\n";
 
     return EXIT_SUCCESS;
