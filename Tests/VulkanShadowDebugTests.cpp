@@ -2051,10 +2051,91 @@ int main()
         "Matching sloped geometry should produce the expected partial PCF self-shadow profile."
     );
 
+    // Measure self-shadowing across nine interior pixels of the slope.
+    constexpr std::uint32_t slopeProfileStartX = 60U;
+    constexpr std::size_t slopeProfileSampleCount = 9U;
+
+    std::array<unsigned int, slopeProfileSampleCount> slopeProfile{};
+    unsigned int slopeProfileMinimum = 255U;
+    unsigned int slopeProfileMaximum = 0U;
+    unsigned int slopeProfileSum = 0U;
+    unsigned int fullyShadowedSlopeSamples = 0U;
+
+    for (std::size_t sample = 0U;
+         sample < slopeProfileSampleCount;
+         ++sample)
+    {
+        const std::uint32_t x =
+            slopeProfileStartX + static_cast<std::uint32_t>(sample);
+        const std::size_t offset = pixelOffset(x, sceneCenterY);
+
+        const unsigned int brightness =
+            std::to_integer<unsigned int>(pixels[offset]);
+
+        slopeProfile[sample] = brightness;
+        slopeProfileMinimum =
+            brightness < slopeProfileMinimum
+                ? brightness
+                : slopeProfileMinimum;
+        slopeProfileMaximum =
+            brightness > slopeProfileMaximum
+                ? brightness
+                : slopeProfileMaximum;
+        slopeProfileSum += brightness;
+
+        if (brightness <= 8U)
+        {
+            ++fullyShadowedSlopeSamples;
+        }
+    }
+
+    const float slopeProfileAverage =
+        static_cast<float>(slopeProfileSum) /
+        static_cast<float>(slopeProfileSampleCount);
+
+    std::cout << "[INFO] Directional sloped self-shadow profile:";
+    for (const unsigned int brightness : slopeProfile)
+    {
+        std::cout << " " << brightness;
+    }
     std::cout
-        << "[PASS] Real sloped caster produces the expected "
-        << expectedSlopedSelfShadowBrightness
-        << "/255 self-shadow PCF brightness.\n";
+        << " | min=" << slopeProfileMinimum
+        << " max=" << slopeProfileMaximum
+        << " avg=" << slopeProfileAverage
+        << " fully-shadowed=" << fullyShadowedSlopeSamples
+        << '\n';
+
+    REQUIRE(
+        fullyShadowedSlopeSamples == 0U,
+        "Interior sloped receiver samples should not be fully shadowed."
+    );
+
+    REQUIRE(
+        slopeProfileMinimum >= 24U &&
+            slopeProfileMinimum <= 40U,
+        "Sloped self-shadow minimum brightness should remain in the measured partial-shadow range."
+    );
+
+    REQUIRE(
+        slopeProfileMaximum >= 88U &&
+            slopeProfileMaximum <= 112U,
+        "Sloped self-shadow profile should retain substantially illuminated samples."
+    );
+
+    REQUIRE(
+        slopeProfileMaximum - slopeProfileMinimum >= 48U,
+        "Sloped self-shadow profile should expose measurable spatial variation."
+    );
+
+    REQUIRE(
+        slopeProfileAverage >= 45.0F &&
+            slopeProfileAverage <= 80.0F,
+        "Average sloped self-shadow brightness should remain within the measured PCF range."
+    );
+
+    std::cout
+        << "[PASS] Nine-pixel directional sloped self-shadow profile "
+        << "measured across the receiver.\n";
 
     // Generate the cascade depth map by drawing the actual square caster.
     REQUIRE_OPERATION(
@@ -2563,7 +2644,7 @@ int main()
     }
 
     std::cout
-        << "[PASS] All six point-shadow faces pass lit-isolation and shadowed-pixel tests.\\n";
+        << "[PASS] All six point-shadow faces pass lit-isolation and shadowed-pixel tests.\n";
 
 
     // End-to-end spotlight shadow test using the production camera,
