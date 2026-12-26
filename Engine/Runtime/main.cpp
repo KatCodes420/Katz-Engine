@@ -4,6 +4,7 @@
 #include <Katz/Core/Version.hpp>
 
 #include <Katz/Render/ShadowQuality.hpp>
+#include <Katz/Render/ShadowDebugController.hpp>
 
 #include <Katz/Math/Camera.hpp>
 #include <Katz/Math/CameraController.hpp>
@@ -55,6 +56,14 @@ namespace
         float nx;
         float ny;
         float nz;
+    };
+
+    struct ShadowDebugVertex final
+    {
+        float x;
+        float y;
+        float u;
+        float v;
     };
 
     struct alignas(16) PointShadowUniformData final
@@ -674,6 +683,8 @@ int main(int argc, char* argv[])
 
     std::vector<std::uint32_t> shadowVertexSpirv;
     std::vector<std::uint32_t> shadowFragmentSpirv;
+    std::vector<std::uint32_t> shadowDebugVertexSpirv;
+    std::vector<std::uint32_t> shadowDebugFragmentSpirv;
 
     if (!LoadSpirv(
         shaderDirectory / "shadow.vert.spv",
@@ -693,6 +704,24 @@ int main(int argc, char* argv[])
         return setupFailure(error);
     }
 
+    if (!LoadSpirv(
+        shaderDirectory / "shadow_debug.vert.spv",
+        shadowDebugVertexSpirv,
+        error
+    ))
+    {
+        return setupFailure(error);
+    }
+
+    if (!LoadSpirv(
+        shaderDirectory / "shadow_debug.frag.spv",
+        shadowDebugFragmentSpirv,
+        error
+    ))
+    {
+        return setupFailure(error);
+    }
+
     Render::ShaderDesc vertexShaderDesc{};
     vertexShaderDesc.stage = Render::ShaderStage::Vertex;
 
@@ -704,6 +733,12 @@ int main(int argc, char* argv[])
 
     Render::ShaderDesc shadowFragmentShaderDesc{};
     shadowFragmentShaderDesc.stage = Render::ShaderStage::Fragment;
+
+    Render::ShaderDesc shadowDebugVertexShaderDesc{};
+    shadowDebugVertexShaderDesc.stage = Render::ShaderStage::Vertex;
+
+    Render::ShaderDesc shadowDebugFragmentShaderDesc{};
+    shadowDebugFragmentShaderDesc.stage = Render::ShaderStage::Fragment;
 
     const Render::ShaderCreateResult vertexShader =
         renderDevice.CreateShader(
@@ -756,6 +791,34 @@ int main(int argc, char* argv[])
         return setupFailure(
             "Shadow fragment shader creation failed: " +
             shadowFragmentShader.error
+        );
+    }
+
+    const Render::ShaderCreateResult shadowDebugVertexShader =
+        renderDevice.CreateShader(
+            shadowDebugVertexShaderDesc,
+            std::as_bytes(std::span{shadowDebugVertexSpirv})
+        );
+
+    if (!shadowDebugVertexShader.Succeeded())
+    {
+        return setupFailure(
+            "Shadow debug vertex shader creation failed: " +
+            shadowDebugVertexShader.error
+        );
+    }
+
+    const Render::ShaderCreateResult shadowDebugFragmentShader =
+        renderDevice.CreateShader(
+            shadowDebugFragmentShaderDesc,
+            std::as_bytes(std::span{shadowDebugFragmentSpirv})
+        );
+
+    if (!shadowDebugFragmentShader.Succeeded())
+    {
+        return setupFailure(
+            "Shadow debug fragment shader creation failed: " +
+            shadowDebugFragmentShader.error
         );
     }
 
@@ -921,7 +984,7 @@ int main(int argc, char* argv[])
 
     // Shared layout: one uniform buffer visible to the vertex stage.
     Render::BufferDesc lightingBufferDesc{};
-    lightingBufferDesc.sizeBytes = sizeof(Render::LightingUniformData);
+    lightingBufferDesc.sizeBytes = sizeof(Render::LightingUniformData) + sizeof(std::array<float, 4U>);
     lightingBufferDesc.usage = Render::BufferUsage::Uniform;
     lightingBufferDesc.dynamic = true;
 
@@ -1560,7 +1623,7 @@ int main(int argc, char* argv[])
         0U,
         lightingBuffer.handle,
         0U,
-        sizeof(Render::LightingUniformData),
+        sizeof(Render::LightingUniformData) + sizeof(std::array<float, 4U>),
         error
     ))
     {
@@ -1819,6 +1882,73 @@ int main(int argc, char* argv[])
     {
         return setupFailure(
             "Cube graphics pipeline creation failed: " + pipeline.error
+        );
+    }
+
+    // Pipeline for the inset shadow depth-map preview.
+    Render::GraphicsPipelineDesc shadowDebugPipelineDesc{};
+    shadowDebugPipelineDesc.vertexShader = shadowDebugVertexShader.handle;
+    shadowDebugPipelineDesc.fragmentShader = shadowDebugFragmentShader.handle;
+    shadowDebugPipelineDesc.topology =
+        Render::PrimitiveTopology::TriangleList;
+
+    shadowDebugPipelineDesc.vertexInput.strideBytes =
+        sizeof(ShadowDebugVertex);
+    shadowDebugPipelineDesc.vertexInput.attributes = {
+        {
+            0U,
+            Render::VertexAttributeFormat::Float32x2,
+            static_cast<std::uint32_t>(
+                offsetof(ShadowDebugVertex, x)
+            )
+        },
+        {
+            1U,
+            Render::VertexAttributeFormat::Float32x2,
+            static_cast<std::uint32_t>(
+                offsetof(ShadowDebugVertex, u)
+            )
+        }
+    };
+
+    shadowDebugPipelineDesc.rasterization.cullMode =
+        Render::CullMode::None;
+    shadowDebugPipelineDesc.depthState.testEnable = false;
+    shadowDebugPipelineDesc.depthState.writeEnable = false;
+    shadowDebugPipelineDesc.colorBlend.enabled = false;
+    shadowDebugPipelineDesc.descriptorSetLayouts = {
+        lightingLayout.handle,
+        shadowTextureLayout.handle
+    };
+
+    const Render::GraphicsPipelineCreateResult shadowDebugPipeline =
+        renderDevice.CreateGraphicsPipeline(shadowDebugPipelineDesc);
+
+    if (!shadowDebugPipeline.Succeeded())
+    {
+        return setupFailure(
+            "Shadow debug graphics pipeline creation failed: " +
+            shadowDebugPipeline.error
+        );
+    }
+
+    Render::MaterialDesc shadowDebugMaterialDesc{};
+    shadowDebugMaterialDesc.pipeline = shadowDebugPipeline.handle;
+    shadowDebugMaterialDesc.descriptorSets = {
+        lightingSet.handle,
+        shadowTextureSet.handle
+    };
+
+    auto shadowDebugMaterial = Render::Material::Create(
+        renderDevice,
+        shadowDebugMaterialDesc,
+        error
+    );
+
+    if (!shadowDebugMaterial.has_value())
+    {
+        return setupFailure(
+            "Shadow debug material creation failed: " + error
         );
     }
 
@@ -2145,6 +2275,70 @@ int main(int argc, char* argv[])
         );
     }
 
+    constexpr std::array<ShadowDebugVertex, 6U> shadowDebugVertices{{
+        {0.52F, 0.10F, 0.0F, 0.0F},
+        {0.96F, 0.10F, 1.0F, 0.0F},
+        {0.96F, 0.90F, 1.0F, 1.0F},
+        {0.52F, 0.10F, 0.0F, 0.0F},
+        {0.96F, 0.90F, 1.0F, 1.0F},
+        {0.52F, 0.90F, 0.0F, 1.0F}
+    }};
+
+    Render::BufferDesc shadowDebugVertexBufferDesc{};
+    shadowDebugVertexBufferDesc.sizeBytes =
+        sizeof(shadowDebugVertices);
+    shadowDebugVertexBufferDesc.usage = Render::BufferUsage::Vertex;
+
+    const Render::BufferCreateResult shadowDebugVertexBuffer =
+        renderDevice.CreateBuffer(
+            shadowDebugVertexBufferDesc,
+            std::as_bytes(std::span{shadowDebugVertices})
+        );
+
+    if (!shadowDebugVertexBuffer.Succeeded())
+    {
+        return setupFailure(
+            "Shadow debug vertex buffer creation failed: " +
+            shadowDebugVertexBuffer.error
+        );
+    }
+
+    Render::MeshDesc shadowDebugMeshDesc{};
+    shadowDebugMeshDesc.vertexBuffer = shadowDebugVertexBuffer.handle;
+    shadowDebugMeshDesc.vertexCount =
+        static_cast<std::uint32_t>(shadowDebugVertices.size());
+    shadowDebugMeshDesc.vertexStrideBytes = sizeof(ShadowDebugVertex);
+
+    auto shadowDebugMesh = Render::Mesh::Create(
+        renderDevice,
+        shadowDebugMeshDesc,
+        error
+    );
+
+    if (!shadowDebugMesh.has_value())
+    {
+        return setupFailure(
+            "Shadow debug mesh creation failed: " + error
+        );
+    }
+
+    Render::RenderableDesc shadowDebugRenderableDesc{};
+    shadowDebugRenderableDesc.mesh = *shadowDebugMesh;
+    shadowDebugRenderableDesc.material = *shadowDebugMaterial;
+
+    auto shadowDebugOverlay = Render::Renderable::Create(
+        renderDevice,
+        shadowDebugRenderableDesc,
+        error
+    );
+
+    if (!shadowDebugOverlay.has_value())
+    {
+        return setupFailure(
+            "Shadow debug overlay creation failed: " + error
+        );
+    }
+
     // Place the cube at the center of the level.
     Math::Transform3D cubeTransform{};
     // Keep the cube stationary at the world origin.
@@ -2438,6 +2632,7 @@ int main(int argc, char* argv[])
 
     // Submit matching geometry to the directional shadow and visible scenes.
     Render::Scene scene(renderDevice);
+    Render::Scene shadowDebugOverlayScene(renderDevice);
     Render::Scene shadowScene(renderDevice);
 
     if (!shadowScene.Submit(*shadowCube, error))
@@ -2464,6 +2659,14 @@ int main(int argc, char* argv[])
     {
         return setupFailure(
             "Submitting environment to the scene failed: " + error
+        );
+    }
+
+    // Submit the debug overlay last so it appears above the 3D scene.
+    if (!shadowDebugOverlayScene.Submit(*shadowDebugOverlay, error))
+    {
+        return setupFailure(
+            "Submitting shadow debug overlay failed: " + error
         );
     }
 
@@ -2801,6 +3004,10 @@ int main(int argc, char* argv[])
         0.34F, 0.62F, 0.92F, 1.0F
     };
 
+    Render::FrameRenderDesc shadowDebugFrameDesc = frameDesc;
+    shadowDebugFrameDesc.clearColorEnabled = false;
+    shadowDebugFrameDesc.clearDepthEnabled = false;
+
     Render::FrameRenderDesc shadowFrameDesc{};
     shadowFrameDesc.renderTarget = shadowRenderTarget.handle;
     shadowFrameDesc.viewport = {
@@ -2919,6 +3126,9 @@ int main(int argc, char* argv[])
     Core::LogInfo(
         "Arrow keys: look left, right, up and down."
     );
+    Core::LogInfo(
+        "Tab: shadow debug modes | PageUp/PageDown: select shadow map."
+    );
 
     // Start with a visible cursor. The first click inside the window
     // captures it for first-person mouse-look.
@@ -2927,6 +3137,23 @@ int main(int argc, char* argv[])
     bool cursorCaptured = false;
     bool escapeWasDown = false;
     bool leftMouseWasDown = false;
+
+    Render::ShadowDebugController shadowDebugController{};
+
+    constexpr std::array<const char*, shadowMapCount> shadowDebugMapNames{
+        "Point +X",
+        "Point -X",
+        "Point +Y",
+        "Point -Y",
+        "Point +Z",
+        "Point -Z",
+        "Directional Cascade 0",
+        "Directional Cascade 1",
+        "Directional Cascade 2",
+        "Spotlight 0"
+    };
+
+    double nextShadowDebugTitleUpdateSeconds = 0.0;
 
     Core::Clock frameClock;
     double elapsedSeconds = 0.0;
@@ -2937,6 +3164,8 @@ int main(int argc, char* argv[])
     std::array<Render::ShadowUpdateScheduler, shadowMapCount>
         shadowSchedulers{};
     std::array<bool, shadowMapCount> hasRenderedShadow{};
+    std::array<double, shadowMapCount> lastShadowUpdateSeconds{};
+    lastShadowUpdateSeconds.fill(-1.0);
     std::array<ShadowMatrixData, shadowMapCount>
         lastRenderedShadowMatrices{};
     std::array<ShadowMatrixData, shadowMapCount>
@@ -2996,6 +3225,42 @@ int main(int argc, char* argv[])
         }
 
         leftMouseWasDown = leftMouseDown;
+
+        const Render::ShadowDebugUpdate debugInput =
+            shadowDebugController.Update(
+                window->IsKeyDown(Platform::KeyCode::Tab),
+                window->IsKeyDown(Platform::KeyCode::PageUp),
+                window->IsKeyDown(Platform::KeyCode::PageDown)
+            );
+
+        if (debugInput.modeChanged)
+        {
+            const Render::ShadowDebugMode mode =
+                shadowDebugController.GetMode();
+
+            const char* modeName =
+                mode == Render::ShadowDebugMode::ShadowMap
+                    ? "shadow map preview"
+                    : mode == Render::ShadowDebugMode::Cascades
+                        ? "cascade visualization"
+                        : "normal rendering";
+
+            Core::LogInfo(
+                "Shadow debug mode: " + std::string(modeName) + "."
+            );
+        }
+
+        if (debugInput.mapChanged)
+        {
+            Core::LogInfo(
+                "Shadow debug map: " +
+                std::string(
+                    shadowDebugMapNames[
+                        shadowDebugController.GetSelectedMapIndex()
+                    ]
+                ) + "."
+            );
+        }
 
         // Clamp large time steps after window suspension/restoration.
         const double deltaSeconds =
@@ -3297,7 +3562,7 @@ int main(int argc, char* argv[])
 
         std::array<
             Render::FrameRenderPass,
-            shadowMapCount + 1U
+            shadowMapCount + 2U
         > renderPasses{};
 
         std::array<std::size_t, shadowMapCount>
@@ -3393,6 +3658,17 @@ int main(int argc, char* argv[])
             0U
         };
 
+        if (shadowDebugController.GetMode() == Render::ShadowDebugMode::ShadowMap)
+        {
+            renderPasses[renderPassCount++] = {
+                &shadowDebugOverlayScene,
+                &*camera,
+                shadowDebugFrameDesc,
+                cameraBuffer.handle,
+                0U
+            };
+        }
+
         // Reused directional depth maps must retain the matrices that
         // produced them. Only use the newly fitted matrix when that cascade
         // is scheduled for rendering in this frame.
@@ -3451,6 +3727,40 @@ int main(int argc, char* argv[])
             break;
         }
 
+        bool selectedShadowUpdatedThisFrame = false;
+
+        for (std::size_t pending = 0U;
+             pending < pendingShadowCount;
+             ++pending)
+        {
+            if (pendingShadowIndices[pending] == shadowDebugController.GetSelectedMapIndex())
+            {
+                selectedShadowUpdatedThisFrame = true;
+                break;
+            }
+        }
+
+        const std::array<float, 4U> shadowDebugSettings{
+            shadowDebugController.GetMode() == Render::ShadowDebugMode::Cascades ? 1.0F : 0.0F,
+            static_cast<float>(shadowDebugController.GetSelectedMapIndex()),
+            selectedShadowUpdatedThisFrame ? 1.0F : 0.0F,
+            hasRenderedShadow[shadowDebugController.GetSelectedMapIndex()] ? 1.0F : 0.0F
+        };
+
+        if (!renderDevice.WriteBuffer(
+            lightingBuffer.handle,
+            sizeof(Render::LightingUniformData),
+            std::as_bytes(std::span{&shadowDebugSettings, 1U}),
+            error
+        ))
+        {
+            Core::LogError(
+                "Updating shadow debug settings failed: " + error
+            );
+            exitCode = EXIT_FAILURE;
+            break;
+        }
+
         if (!frameRenderer->Render(
             std::span<const Render::FrameRenderPass>(
                 renderPasses.data(),
@@ -3493,6 +3803,7 @@ int main(int argc, char* argv[])
             lastRenderedCasterMatrices[schedulerIndex] =
                 pendingCasterMatrices[pending];
             hasRenderedShadow[schedulerIndex] = true;
+            lastShadowUpdateSeconds[schedulerIndex] = elapsedSeconds;
         }
 
         if (exitCode != EXIT_SUCCESS)
@@ -3504,6 +3815,59 @@ int main(int argc, char* argv[])
             static_cast<std::uint64_t>(pendingShadowCount);
         shadowPassesSkipped +=
             static_cast<std::uint64_t>(skippedThisFrame);
+
+        if (elapsedSeconds >= nextShadowDebugTitleUpdateSeconds)
+        {
+            if (shadowDebugController.GetMode() == Render::ShadowDebugMode::ShadowMap)
+            {
+                std::string refreshDescription;
+                const double lastUpdate =
+                    lastShadowUpdateSeconds[shadowDebugController.GetSelectedMapIndex()];
+
+                if (selectedShadowUpdatedThisFrame)
+                {
+                    refreshDescription = "refreshed this frame";
+                }
+                else if (lastUpdate >= 0.0)
+                {
+                    const auto ageMilliseconds =
+                        static_cast<std::uint64_t>(
+                            std::max(
+                                0.0,
+                                elapsedSeconds - lastUpdate
+                            ) * 1000.0
+                        );
+
+                    refreshDescription =
+                        "last refresh " +
+                        std::to_string(ageMilliseconds) + " ms ago";
+                }
+                else
+                {
+                    refreshDescription = "not rendered yet";
+                }
+
+                window->SetTitle(
+                    "Katz Engine | " +
+                    std::string(shadowDebugMapNames[shadowDebugController.GetSelectedMapIndex()]) +
+                    " | " + refreshDescription
+                );
+            }
+            else if (shadowDebugController.GetMode() == Render::ShadowDebugMode::Cascades)
+            {
+                window->SetTitle(
+                    "Katz Engine | Cascade debug "
+                    "(red=near, green=middle, blue=far)"
+                );
+            }
+            else
+            {
+                window->SetTitle("Katz Engine - Rotating 3D Cube");
+            }
+
+            nextShadowDebugTitleUpdateSeconds =
+                elapsedSeconds + 0.20;
+        }
 
         ++presentedFrames;
     }

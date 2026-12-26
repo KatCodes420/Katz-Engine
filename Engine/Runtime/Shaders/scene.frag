@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "shadow_cascade_debug.glsl"
 
 layout(location = 0) in vec3 inColor;
 layout(location = 1) in vec3 inWorldNormal;
@@ -27,6 +29,7 @@ layout(set = 2, binding = 0, std140) uniform LightingBlock
     vec4 surfaceResponse;
     PointLight pointLights[4];
     SpotLight spotLights[4];
+    vec4 shadowDebugSettings;
 } lightingData;
 
 layout(set = 3, binding = 0, std140) uniform ShadowCameraBlock
@@ -423,8 +426,15 @@ float CalculateSpotShadowVisibility(vec3 normal)
     return visibility / totalWeight;
 }
 
+
 void main()
 {
+    if (lightingData.shadowDebugSettings.x > 0.5)
+    {
+        outColor = vec4(GetDirectionalCascadeDebugColor(inViewDepth, shadowData.directionalCascadeSplits), 1.0);
+        return;
+    }
+
     vec3 normal = normalize(inWorldNormal);
     vec3 lightDirection = normalize(lightingData.lightDirection.xyz);
 

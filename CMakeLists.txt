@@ -265,6 +265,15 @@ if(KATZ_ENABLE_VULKAN)
     set(KATZ_RUNTIME_SHADOW_FRAGMENT_SPIRV
         "${KATZ_RUNTIME_SHADER_DIR}/shadow.frag.spv"
     )
+    set(KATZ_RUNTIME_SHADOW_DEBUG_VERTEX_SPIRV
+        "${KATZ_RUNTIME_SHADER_DIR}/shadow_debug.vert.spv"
+    )
+    set(KATZ_RUNTIME_SHADOW_DEBUG_FRAGMENT_SPIRV
+        "${KATZ_RUNTIME_SHADER_DIR}/shadow_debug.frag.spv"
+    )
+    set(KATZ_RUNTIME_SHADOW_CASCADE_TEST_FRAGMENT_SPIRV
+        "${KATZ_RUNTIME_SHADER_DIR}/shadow_cascade_debug_test.frag.spv"
+    )
 
     add_custom_command(
         OUTPUT "${KATZ_RUNTIME_VERTEX_SPIRV}"
@@ -286,11 +295,13 @@ if(KATZ_ENABLE_VULKAN)
             "${KATZ_RUNTIME_SHADER_DIR}"
         COMMAND "${KATZ_GLSLANG_VALIDATOR}"
             --target-env vulkan1.2
+            "-I${CMAKE_CURRENT_SOURCE_DIR}/Engine/Runtime/Shaders"
             -V
             "${CMAKE_CURRENT_SOURCE_DIR}/Engine/Runtime/Shaders/scene.frag"
             -o "${KATZ_RUNTIME_FRAGMENT_SPIRV}"
         DEPENDS
             "${CMAKE_CURRENT_SOURCE_DIR}/Engine/Runtime/Shaders/scene.frag"
+            "${CMAKE_CURRENT_SOURCE_DIR}/Engine/Runtime/Shaders/shadow_cascade_debug.glsl"
         VERBATIM
     )
 
@@ -318,12 +329,51 @@ if(KATZ_ENABLE_VULKAN)
         VERBATIM
     )
 
+    add_custom_command(
+        OUTPUT "${KATZ_RUNTIME_SHADOW_DEBUG_VERTEX_SPIRV}"
+        COMMAND "${KATZ_GLSLANG_VALIDATOR}"
+            --target-env vulkan1.2 -V
+            "${CMAKE_CURRENT_SOURCE_DIR}/Engine/Runtime/Shaders/shadow_debug.vert"
+            -o "${KATZ_RUNTIME_SHADOW_DEBUG_VERTEX_SPIRV}"
+        DEPENDS
+            "${CMAKE_CURRENT_SOURCE_DIR}/Engine/Runtime/Shaders/shadow_debug.vert"
+        VERBATIM
+    )
+
+    add_custom_command(
+        OUTPUT "${KATZ_RUNTIME_SHADOW_DEBUG_FRAGMENT_SPIRV}"
+        COMMAND "${KATZ_GLSLANG_VALIDATOR}"
+            --target-env vulkan1.2 -V
+            "${CMAKE_CURRENT_SOURCE_DIR}/Engine/Runtime/Shaders/shadow_debug.frag"
+            -o "${KATZ_RUNTIME_SHADOW_DEBUG_FRAGMENT_SPIRV}"
+        DEPENDS
+            "${CMAKE_CURRENT_SOURCE_DIR}/Engine/Runtime/Shaders/shadow_debug.frag"
+        VERBATIM
+    )
+
+    add_custom_command(
+        OUTPUT "${KATZ_RUNTIME_SHADOW_CASCADE_TEST_FRAGMENT_SPIRV}"
+        COMMAND "${KATZ_GLSLANG_VALIDATOR}"
+            --target-env vulkan1.2
+            "-I${CMAKE_CURRENT_SOURCE_DIR}/Engine/Runtime/Shaders"
+            -V
+            "${CMAKE_CURRENT_SOURCE_DIR}/Tests/Shaders/shadow_cascade_debug_test.frag"
+            -o "${KATZ_RUNTIME_SHADOW_CASCADE_TEST_FRAGMENT_SPIRV}"
+        DEPENDS
+            "${CMAKE_CURRENT_SOURCE_DIR}/Tests/Shaders/shadow_cascade_debug_test.frag"
+            "${CMAKE_CURRENT_SOURCE_DIR}/Engine/Runtime/Shaders/shadow_cascade_debug.glsl"
+        VERBATIM
+    )
+
     add_custom_target(katz_runtime_shaders
         DEPENDS
             "${KATZ_RUNTIME_VERTEX_SPIRV}"
             "${KATZ_RUNTIME_FRAGMENT_SPIRV}"
             "${KATZ_RUNTIME_SHADOW_VERTEX_SPIRV}"
             "${KATZ_RUNTIME_SHADOW_FRAGMENT_SPIRV}"
+            "${KATZ_RUNTIME_SHADOW_DEBUG_VERTEX_SPIRV}"
+            "${KATZ_RUNTIME_SHADOW_DEBUG_FRAGMENT_SPIRV}"
+            "${KATZ_RUNTIME_SHADOW_CASCADE_TEST_FRAGMENT_SPIRV}"
     )
 
     add_dependencies(katz_engine katz_runtime_shaders)
@@ -480,6 +530,22 @@ if(KATZ_BUILD_TESTS)
     add_test(
         NAME Katz.Render.ShadowQuality
         COMMAND katz_shadow_quality_tests
+    )
+
+    add_executable(katz_shadow_debug_controller_tests
+        Tests/ShadowDebugControllerTests.cpp
+    )
+
+    target_link_libraries(katz_shadow_debug_controller_tests
+        PRIVATE
+            Katz::Render
+    )
+
+    katz_enable_warnings(katz_shadow_debug_controller_tests)
+
+    add_test(
+        NAME Katz.Render.ShadowDebugController
+        COMMAND katz_shadow_debug_controller_tests
     )
 
     add_executable(katz_render_tests
@@ -1132,6 +1198,32 @@ if(KATZ_BUILD_TESTS)
         add_test(
             NAME Katz.Render.VulkanTexturedRendering
             COMMAND katz_vulkan_textured_rendering_tests
+        )
+
+        add_executable(katz_vulkan_shadow_debug_tests
+            Tests/VulkanShadowDebugTests.cpp
+        )
+
+        add_dependencies(
+            katz_vulkan_shadow_debug_tests
+            katz_runtime_shaders
+        )
+
+        target_link_libraries(katz_vulkan_shadow_debug_tests
+            PRIVATE
+                Katz::Vulkan
+        )
+
+        target_compile_definitions(katz_vulkan_shadow_debug_tests
+            PRIVATE
+                KATZ_TEST_SHADOW_DEBUG_SHADER_DIR="${KATZ_RUNTIME_SHADER_DIR}"
+        )
+
+        katz_enable_warnings(katz_vulkan_shadow_debug_tests)
+
+        add_test(
+            NAME Katz.Render.VulkanShadowDebug
+            COMMAND katz_vulkan_shadow_debug_tests
         )
 
         add_executable(katz_vulkan_textured_renderable_tests
