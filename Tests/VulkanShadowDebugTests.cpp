@@ -1,3 +1,4 @@
+#include <Katz/Math/Camera.hpp>
 #include <Katz/Render/RenderUniforms.hpp>
 #include <Katz/Render/VulkanRenderDevice.hpp>
 
@@ -891,15 +892,15 @@ int main()
         "Production depth-only shadow pipeline should be created."
     );
 
-    // Two triangles form a small square in front of the receiver.
-    // The receiver is at depth 0.5; this caster is at depth 0.25.
+    // Two triangles form a square in the local XY plane.
+    // The directional test uses identity; point tests orient it per face.
     constexpr std::array<ShadowCasterVertex, 6U> shadowCasterVertices{{
-        {-0.18F, -0.18F, 0.25F},
-        { 0.18F, -0.18F, 0.25F},
-        { 0.18F,  0.18F, 0.25F},
-        {-0.18F, -0.18F, 0.25F},
-        { 0.18F,  0.18F, 0.25F},
-        {-0.18F,  0.18F, 0.25F}
+        {-0.18F, -0.18F, 0.0F},
+        { 0.18F, -0.18F, 0.0F},
+        { 0.18F,  0.18F, 0.0F},
+        {-0.18F, -0.18F, 0.0F},
+        { 0.18F,  0.18F, 0.0F},
+        {-0.18F,  0.18F, 0.0F}
     }};
 
     BufferDesc shadowCasterBufferDesc{};
@@ -1295,6 +1296,22 @@ int main()
         bool useNegativeZNormal = false
     ) -> bool
     {
+        if (!device.WriteBuffer(
+                sceneCameraBuffer.handle,
+                0U,
+                std::as_bytes(std::span{&sceneCameraData, 1U}),
+                error
+            ) ||
+            !device.WriteBuffer(
+                sceneObjectBuffer.handle,
+                0U,
+                std::as_bytes(std::span{&sceneObjectData, 1U}),
+                error
+            ))
+        {
+            return false;
+        }
+
         if (!device.BeginFrame(error))
         {
             return false;
@@ -1409,9 +1426,95 @@ int main()
         return true;
     };
 
+    // Each light position makes the receiver select the corresponding
+    // dominant-axis face in the production point-shadow shader.
+    constexpr std::array<std::array<float, 3U>, 6U> pointLightPositions{{
+        {-1.0F,  0.0F, 1.25F}, // +X
+        { 1.0F,  0.0F, 1.25F}, // -X
+        { 0.0F, -1.0F, 1.25F}, // +Y
+        { 0.0F,  1.0F, 1.25F}, // -Y
+        { 0.0F,  0.0F, -0.5F}, // +Z
+        { 0.0F,  0.0F,  1.5F}  // -Z
+    }};
+
+    // Keep the face ordering and camera construction identical to main.cpp.
+    constexpr std::array<Katz::Math::Vector3, 6U> pointShadowDirections{{
+        { 1.0F,  0.0F,  0.0F},
+        {-1.0F,  0.0F,  0.0F},
+        { 0.0F,  1.0F,  0.0F},
+        { 0.0F, -1.0F,  0.0F},
+        { 0.0F,  0.0F,  1.0F},
+        { 0.0F,  0.0F, -1.0F}
+    }};
+
+    std::array<std::optional<Katz::Math::Camera>, 6U> pointShadowCameras{};
+    Katz::Math::Vector3 activePointLightPosition{};
+    std::size_t activePointShadowFace = 0U;
+
     const auto renderPointShadowCasterFace = [&](std::size_t face) -> bool
     {
-        if (face >= 6U || !device.BeginFrame(error))
+        if (face >= 6U || !pointShadowCameras[face].has_value())
+        {
+            return false;
+        }
+
+        const Katz::Math::Camera& faceCamera = *pointShadowCameras[face];
+
+        // Put the selected-face caster halfway along the receiver ray so
+        // its projected UV matches the receiver exactly. For a non-selected
+        // face, put a real caster down that face's camera center instead.
+        constexpr Katz::Math::Vector3 receiverPosition{
+            0.0F, 0.0F, 0.5F
+        };
+
+        Katz::Math::Vector3 casterPosition{};
+        if (face == activePointShadowFace)
+        {
+            casterPosition =
+                activePointLightPosition +
+                (receiverPosition - activePointLightPosition) * 0.5F;
+        }
+        else
+        {
+            casterPosition =
+                activePointLightPosition +
+                pointShadowDirections[face] * 0.5F;
+        }
+
+        Katz::Math::Transform3D casterTransform{};
+        casterTransform.position = casterPosition;
+        casterTransform.rotation = faceCamera.GetDesc().transform.rotation;
+
+        Katz::Render::ObjectUniformData casterObjectData{};
+        casterObjectData.model = casterTransform.GetMatrix().Data();
+
+        Katz::Render::CameraUniformData casterCameraData{};
+        if (!Katz::Render::BuildCameraUniformData(
+                faceCamera,
+                casterCameraData,
+                error
+            ))
+        {
+            return false;
+        }
+
+        if (!device.WriteBuffer(
+                sceneCameraBuffer.handle,
+                0U,
+                std::as_bytes(std::span{&casterCameraData, 1U}),
+                error
+            ) ||
+            !device.WriteBuffer(
+                sceneObjectBuffer.handle,
+                0U,
+                std::as_bytes(std::span{&casterObjectData, 1U}),
+                error
+            ))
+        {
+            return false;
+        }
+
+        if (!device.BeginFrame(error))
         {
             return false;
         }
@@ -1438,17 +1541,6 @@ int main()
         return device.EndFrame(error);
     };
 
-    // Each light position makes the receiver select the corresponding
-    // dominant-axis face in the production point-shadow shader.
-    constexpr std::array<std::array<float, 3U>, 6U> pointLightPositions{{
-        {-1.0F,  0.0F, 1.25F}, // +X
-        { 1.0F,  0.0F, 1.25F}, // -X
-        { 0.0F, -1.0F, 1.25F}, // +Y
-        { 0.0F,  1.0F, 1.25F}, // -Y
-        { 0.0F,  0.0F, -0.5F}, // +Z
-        { 0.0F,  0.0F,  1.5F}  // -Z
-    }};
-
     const auto configurePointLightForFace = [&](std::size_t face) -> bool
     {
         if (face >= pointLightPositions.size())
@@ -1457,6 +1549,47 @@ int main()
         }
 
         const auto& position = pointLightPositions[face];
+        const Katz::Math::Vector3 lightPosition{
+            position[0], position[1], position[2]
+        };
+
+        for (std::size_t cameraFace = 0U; cameraFace < 6U; ++cameraFace)
+        {
+            const Katz::Math::Vector3 direction =
+                pointShadowDirections[cameraFace];
+
+            Katz::Math::CameraDesc cameraDesc{};
+            cameraDesc.transform.position = lightPosition;
+            cameraDesc.transform.rotation =
+                Katz::Math::Quaternion::FromEulerRadians({
+                    std::asin(direction.y),
+                    std::atan2(-direction.x, -direction.z),
+                    0.0F
+                });
+            cameraDesc.projectionType =
+                Katz::Math::CameraProjectionType::Perspective;
+            cameraDesc.verticalFovRadians = 1.57079632679F;
+            cameraDesc.aspectRatio = 1.0F;
+            cameraDesc.nearPlane = 0.1F;
+            cameraDesc.farPlane = 10.0F;
+
+            auto camera = Katz::Math::Camera::Create(cameraDesc, error);
+            if (!camera.has_value() ||
+                Katz::Math::Dot(camera->GetForward(), direction) < 0.999F)
+            {
+                return false;
+            }
+
+            // Match runtime behavior: store the raw camera matrix.
+            // The production shader converts projected Y to Vulkan UVs.
+            sceneShadowData.pointLightViewProjection[cameraFace] =
+                camera->GetViewProjectionMatrix().Data();
+
+            pointShadowCameras[cameraFace].emplace(*camera);
+        }
+
+        activePointLightPosition = lightPosition;
+        activePointShadowFace = face;
 
         sceneLightingData.lighting.lightColorIntensity = {
             0.0F, 0.0F, 0.0F, 0.0F

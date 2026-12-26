@@ -95,7 +95,7 @@ float CalculateDirectionalShadowVisibilityForCascade(
     }
 
     vec3 projected = lightClip.xyz / lightClip.w;
-    vec2 shadowUv = projected.xy * 0.5 + 0.5;
+    vec2 shadowUv = vec2(projected.x, -projected.y) * 0.5 + 0.5;
 
     if (projected.z <= 0.0 ||
         projected.z >= 1.0 ||
@@ -300,7 +300,7 @@ float CalculatePointShadowVisibility(vec3 normal)
     }
 
     vec3 projected = lightClip.xyz / lightClip.w;
-    vec2 shadowUv = projected.xy * 0.5 + 0.5;
+    vec2 shadowUv = vec2(projected.x, -projected.y) * 0.5 + 0.5;
 
     if (projected.z <= 0.0 ||
         projected.z >= 1.0 ||
@@ -366,7 +366,7 @@ float CalculateSpotShadowVisibility(vec3 normal)
     }
 
     vec3 projected = lightClip.xyz / lightClip.w;
-    vec2 shadowUv = projected.xy * 0.5 + 0.5;
+    vec2 shadowUv = vec2(projected.x, -projected.y) * 0.5 + 0.5;
 
     if (projected.z <= 0.0 ||
         projected.z >= 1.0 ||
