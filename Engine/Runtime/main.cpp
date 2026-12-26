@@ -14,6 +14,7 @@
 #if defined(KATZ_RUNTIME_HAS_VULKAN)
 #include <Katz/Render/DirectionalShadowCascades.hpp>
 #include <Katz/Render/FrameRenderer.hpp>
+#include <Katz/Render/ShadowUpdateScheduler.hpp>
 #include <Katz/Render/Material.hpp>
 #include <Katz/Render/Mesh.hpp>
 #include <Katz/Render/Renderable.hpp>
@@ -889,6 +890,8 @@ int main()
     constexpr std::size_t directionalCascadeCount = 3U;
     constexpr std::size_t directionalCascadeExtraCount =
         directionalCascadeCount - 1U;
+    constexpr std::size_t shadowMapCount =
+        pointShadowFaceCount + directionalCascadeCount + 1U;
 
     std::array<Render::TextureHandle, directionalCascadeExtraCount>
         directionalCascadeDepthTextures{};
@@ -2876,6 +2879,20 @@ int main()
     Core::Clock frameClock;
     double elapsedSeconds = 0.0;
     std::uint64_t presentedFrames = 0U;
+
+    using ShadowMatrixData = std::array<float, 16U>;
+
+    std::array<Render::ShadowUpdateScheduler, shadowMapCount>
+        shadowSchedulers{};
+    std::array<bool, shadowMapCount> hasRenderedShadow{};
+    std::array<ShadowMatrixData, shadowMapCount>
+        lastRenderedShadowMatrices{};
+    std::array<ShadowMatrixData, shadowMapCount>
+        lastRenderedCasterMatrices{};
+
+    std::uint64_t shadowPassesRendered = 0U;
+    std::uint64_t shadowPassesSkipped = 0U;
+
     int exitCode = EXIT_SUCCESS;
 
     while (!window->ShouldClose())
@@ -3113,20 +3130,6 @@ int main()
             break;
         }
 
-        if (!renderDevice.WriteBuffer(
-            pointShadowDataBuffer.handle,
-            0U,
-            std::as_bytes(std::span{&pointShadowUniform, 1U}),
-            error
-        ))
-        {
-            Core::LogError(
-                "Updating directional cascade matrices failed: " + error
-            );
-            exitCode = EXIT_FAILURE;
-            break;
-        }
-
         // Rotate the central cube independently of the static environment.
         Math::Transform3D rotatingCubeTransform =
             cube->GetDesc().transform;
@@ -3169,21 +3172,211 @@ int main()
             break;
         }
 
+        // Compare current shadow inputs with the last successfully rendered
+        // state. A small tolerance avoids dirtying maps for floating-point
+        // noise when a camera is stationary.
+        const auto matricesDiffer = [](
+            const ShadowMatrixData& current,
+            const ShadowMatrixData& previous
+        )
+        {
+            for (std::size_t index = 0U; index < current.size(); ++index)
+            {
+                if (!std::isfinite(current[index]) ||
+                    !std::isfinite(previous[index]) ||
+                    std::abs(current[index] - previous[index]) > 1.0e-5F)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        };
+
+        const ShadowMatrixData currentCasterMatrix =
+            rotatingCubeTransform.GetMatrix().Data();
+
+        const auto markShadowDirty = [&](
+            std::size_t index,
+            const Math::Camera& shadowPassCamera
+        )
+        {
+            const ShadowMatrixData currentShadowMatrix =
+                shadowPassCamera.GetViewProjectionMatrix().Data();
+
+            if (!hasRenderedShadow[index] ||
+                matricesDiffer(
+                    currentShadowMatrix,
+                    lastRenderedShadowMatrices[index]
+                ) ||
+                matricesDiffer(
+                    currentCasterMatrix,
+                    lastRenderedCasterMatrices[index]
+                ))
+            {
+                shadowSchedulers[index].MarkDirty();
+            }
+        };
+
+        for (std::size_t face = 0U; face < pointShadowFaceCount; ++face)
+        {
+            markShadowDirty(face, *pointShadowCameras[face]);
+        }
+
+        markShadowDirty(
+            pointShadowFaceCount,
+            *shadowCamera
+        );
+
         for (std::size_t cascade = 0U;
              cascade < directionalCascadeExtraCount;
              ++cascade)
         {
-            if (!directionalCascadeCubeRenderables[cascade]->SetTransform(
-                rotatingCubeTransform,
-                error
+            markShadowDirty(
+                pointShadowFaceCount + cascade + 1U,
+                *directionalCascadeCameras[cascade]
+            );
+        }
+
+        markShadowDirty(
+            pointShadowFaceCount + directionalCascadeCount,
+            *spotShadowCamera
+        );
+
+        std::array<
+            Render::FrameRenderPass,
+            shadowMapCount + 1U
+        > renderPasses{};
+
+        std::array<std::size_t, shadowMapCount>
+            pendingShadowIndices{};
+        std::array<ShadowMatrixData, shadowMapCount>
+            pendingShadowMatrices{};
+        std::array<ShadowMatrixData, shadowMapCount>
+            pendingCasterMatrices{};
+
+        std::size_t renderPassCount = 0U;
+        std::size_t pendingShadowCount = 0U;
+        std::size_t skippedThisFrame = 0U;
+
+        const auto appendShadowPass = [&](
+            std::size_t schedulerIndex,
+            const Render::Scene& shadowPassScene,
+            const Math::Camera& shadowPassCamera,
+            const Render::FrameRenderDesc& shadowPassDesc,
+            Render::BufferHandle shadowPassCameraBuffer
+        )
+        {
+            if (!shadowSchedulers[schedulerIndex].ShouldUpdate(
+                elapsedSeconds
             ))
             {
-                Core::LogError(
-                    "Updating directional cascade cube transform failed: " +
-                    error
-                );
-                exitCode = EXIT_FAILURE;
-                break;
+                ++skippedThisFrame;
+                return;
+            }
+
+            renderPasses[renderPassCount++] = {
+                &shadowPassScene,
+                &shadowPassCamera,
+                shadowPassDesc,
+                shadowPassCameraBuffer,
+                0U
+            };
+
+            pendingShadowIndices[pendingShadowCount] = schedulerIndex;
+            pendingShadowMatrices[pendingShadowCount] =
+                shadowPassCamera.GetViewProjectionMatrix().Data();
+            pendingCasterMatrices[pendingShadowCount] =
+                currentCasterMatrix;
+            ++pendingShadowCount;
+        };
+
+        for (std::size_t face = 0U; face < pointShadowFaceCount; ++face)
+        {
+            appendShadowPass(
+                face,
+                *pointShadowScenes[face],
+                *pointShadowCameras[face],
+                pointShadowFrameDescs[face],
+                pointShadowCameraBuffers[face]
+            );
+        }
+
+        // Cascade zero reuses the original directional shadow resources.
+        appendShadowPass(
+            pointShadowFaceCount,
+            shadowScene,
+            *shadowCamera,
+            shadowFrameDesc,
+            shadowCameraBuffer.handle
+        );
+
+        for (std::size_t cascade = 0U;
+             cascade < directionalCascadeExtraCount;
+             ++cascade)
+        {
+            appendShadowPass(
+                pointShadowFaceCount + cascade + 1U,
+                *directionalCascadeScenes[cascade],
+                *directionalCascadeCameras[cascade],
+                directionalCascadeFrameDescs[cascade],
+                directionalCascadeCameraBuffers[cascade]
+            );
+        }
+
+        appendShadowPass(
+            pointShadowFaceCount + directionalCascadeCount,
+            spotShadowScene,
+            *spotShadowCamera,
+            spotShadowFrameDesc,
+            spotShadowCameraBuffer.handle
+        );
+
+        // Always render and present the visible scene.
+        renderPasses[renderPassCount++] = {
+            &scene,
+            &*camera,
+            frameDesc,
+            cameraBuffer.handle,
+            0U
+        };
+
+        // Reused directional depth maps must retain the matrices that
+        // produced them. Only use the newly fitted matrix when that cascade
+        // is scheduled for rendering in this frame.
+        for (std::size_t cascade = 0U;
+             cascade < directionalCascadeCount;
+             ++cascade)
+        {
+            const std::size_t schedulerIndex =
+                pointShadowFaceCount + cascade;
+
+            bool cascadeWillUpdate = false;
+
+            for (std::size_t pending = 0U;
+                 pending < pendingShadowCount;
+                 ++pending)
+            {
+                if (pendingShadowIndices[pending] == schedulerIndex)
+                {
+                    cascadeWillUpdate = true;
+                    break;
+                }
+            }
+
+            if (!cascadeWillUpdate)
+            {
+                if (!hasRenderedShadow[schedulerIndex])
+                {
+                    Core::LogError(
+                        "A directional cascade has no valid shadow map yet."
+                    );
+                    exitCode = EXIT_FAILURE;
+                    break;
+                }
+
+                pointShadowUniform.directionalLightViewProjection[cascade] =
+                    lastRenderedShadowMatrices[schedulerIndex];
             }
         }
 
@@ -3192,61 +3385,27 @@ int main()
             break;
         }
 
-        std::array<
-            Render::FrameRenderPass,
-            pointShadowFaceCount + directionalCascadeCount + 2U
-        > renderPasses{};
-
-        for (std::size_t face = 0U; face < pointShadowFaceCount; ++face)
+        if (!renderDevice.WriteBuffer(
+            pointShadowDataBuffer.handle,
+            0U,
+            std::as_bytes(std::span{&pointShadowUniform, 1U}),
+            error
+        ))
         {
-            renderPasses[face] = {
-                &*pointShadowScenes[face],
-                &*pointShadowCameras[face],
-                pointShadowFrameDescs[face],
-                pointShadowCameraBuffers[face],
-                0U
-            };
+            Core::LogError(
+                "Updating shadow matrix uniform failed: " + error
+            );
+            exitCode = EXIT_FAILURE;
+            break;
         }
 
-        // Cascade zero reuses the original directional shadow resources.
-        renderPasses[pointShadowFaceCount] = {
-            &shadowScene,
-            &*shadowCamera,
-            shadowFrameDesc,
-            shadowCameraBuffer.handle,
-            0U
-        };
-
-        for (std::size_t cascade = 0U;
-             cascade < directionalCascadeExtraCount;
-             ++cascade)
-        {
-            renderPasses[pointShadowFaceCount + cascade + 1U] = {
-                &*directionalCascadeScenes[cascade],
-                &*directionalCascadeCameras[cascade],
-                directionalCascadeFrameDescs[cascade],
-                directionalCascadeCameraBuffers[cascade],
-                0U
-            };
-        }
-
-        renderPasses[pointShadowFaceCount + directionalCascadeCount] = {
-            &spotShadowScene,
-            &*spotShadowCamera,
-            spotShadowFrameDesc,
-            spotShadowCameraBuffer.handle,
-            0U
-        };
-
-        renderPasses[pointShadowFaceCount + directionalCascadeCount + 1U] = {
-            &scene,
-            &*camera,
-            frameDesc,
-            cameraBuffer.handle,
-            0U
-        };
-
-        if (!frameRenderer->Render(renderPasses, error))
+        if (!frameRenderer->Render(
+            std::span<const Render::FrameRenderPass>(
+                renderPasses.data(),
+                renderPassCount
+            ),
+            error
+        ))
         {
             if (renderDevice.IsFrameSuspended())
             {
@@ -3259,6 +3418,41 @@ int main()
             break;
         }
 
+        for (std::size_t pending = 0U;
+             pending < pendingShadowCount;
+             ++pending)
+        {
+            const std::size_t schedulerIndex =
+                pendingShadowIndices[pending];
+
+            if (!shadowSchedulers[schedulerIndex].MarkUpdated(
+                elapsedSeconds
+            ))
+            {
+                Core::LogError(
+                    "A rendered shadow pass could not be committed to its scheduler."
+                );
+                exitCode = EXIT_FAILURE;
+                break;
+            }
+
+            lastRenderedShadowMatrices[schedulerIndex] =
+                pendingShadowMatrices[pending];
+            lastRenderedCasterMatrices[schedulerIndex] =
+                pendingCasterMatrices[pending];
+            hasRenderedShadow[schedulerIndex] = true;
+        }
+
+        if (exitCode != EXIT_SUCCESS)
+        {
+            break;
+        }
+
+        shadowPassesRendered +=
+            static_cast<std::uint64_t>(pendingShadowCount);
+        shadowPassesSkipped +=
+            static_cast<std::uint64_t>(skippedThisFrame);
+
         ++presentedFrames;
     }
 
@@ -3270,6 +3464,14 @@ int main()
         "Runtime stopped after presenting "
         + std::to_string(presentedFrames)
         + " frames."
+    );
+
+    Core::LogInfo(
+        "Shadow passes rendered: "
+        + std::to_string(shadowPassesRendered)
+        + "; skipped: "
+        + std::to_string(shadowPassesSkipped)
+        + " (30 Hz maximum refresh per map)."
     );
 
     engine.Shutdown();
