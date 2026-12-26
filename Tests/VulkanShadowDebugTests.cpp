@@ -1721,6 +1721,64 @@ int main()
     std::cout
         << "[PASS] Real caster produces a shadow; outside receiver remains lit.\n";
 
+
+    // Measure directional PCF brightness across the caster's right edge.
+    constexpr std::uint32_t edgeProfileStartX = 64U;
+    constexpr std::size_t edgeProfileSampleCount = 21U;
+
+    std::array<unsigned int, edgeProfileSampleCount> edgeProfile{};
+    unsigned int intermediatePixelCount = 0U;
+    bool edgeProfileMonotonic = true;
+
+    for (std::size_t sample = 0U;
+         sample < edgeProfileSampleCount;
+         ++sample)
+    {
+        const std::uint32_t x =
+            edgeProfileStartX + static_cast<std::uint32_t>(sample);
+        const std::size_t offset = pixelOffset(x, sceneCenterY);
+
+        const unsigned int brightness =
+            std::to_integer<unsigned int>(pixels[offset]);
+
+        edgeProfile[sample] = brightness;
+
+        if (brightness > 8U && brightness < 247U)
+        {
+            ++intermediatePixelCount;
+        }
+
+        if (sample > 0U &&
+            edgeProfile[sample - 1U] > brightness + 1U)
+        {
+            edgeProfileMonotonic = false;
+        }
+    }
+
+    if (!edgeProfileMonotonic || intermediatePixelCount == 0U)
+    {
+        std::cerr << "[INFO] Directional PCF edge profile:";
+        for (const unsigned int brightness : edgeProfile)
+        {
+            std::cerr << " " << brightness;
+        }
+        std::cerr << '\n';
+    }
+
+    REQUIRE(
+        edgeProfileMonotonic,
+        "Directional PCF edge brightness should increase monotonically."
+    );
+
+    REQUIRE(
+        intermediatePixelCount >= 1U,
+        "Directional PCF should produce intermediate edge brightness."
+    );
+
+    std::cout
+        << "[PASS] Directional PCF edge profile contains "
+        << intermediatePixelCount << " partially illuminated pixels.\n";
+
     // End-to-end point-light shadow verification for all six faces.
     REQUIRE_OPERATION(
         clearAllPointShadowFaces(),
