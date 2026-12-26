@@ -1804,6 +1804,74 @@ int main()
     constexpr std::uint32_t sceneCenterX = TargetWidth / 2U;
     constexpr std::uint32_t sceneCenterY = TargetHeight / 2U;
 
+    struct SlopedSelfShadowProfile
+    {
+        unsigned int minimum{255U};
+        unsigned int maximum{0U};
+        float average{0.0F};
+        unsigned int fullyShadowed{0U};
+    };
+
+    const auto measureSlopedSelfShadowProfile =
+        [&](const char* lightType) -> SlopedSelfShadowProfile
+    {
+        constexpr std::uint32_t profileStartX = 60U;
+        constexpr std::size_t profileSampleCount = 9U;
+
+        std::array<unsigned int, profileSampleCount> profile{};
+        SlopedSelfShadowProfile measurements{};
+        unsigned int sum = 0U;
+
+        for (std::size_t sample = 0U;
+             sample < profileSampleCount;
+             ++sample)
+        {
+            const std::uint32_t x =
+                profileStartX + static_cast<std::uint32_t>(sample);
+            const unsigned int brightness =
+                std::to_integer<unsigned int>(
+                    pixels[pixelOffset(x, sceneCenterY)]
+                );
+
+            profile[sample] = brightness;
+            measurements.minimum =
+                brightness < measurements.minimum
+                    ? brightness
+                    : measurements.minimum;
+            measurements.maximum =
+                brightness > measurements.maximum
+                    ? brightness
+                    : measurements.maximum;
+            sum += brightness;
+
+            if (brightness <= 8U)
+            {
+                ++measurements.fullyShadowed;
+            }
+        }
+
+        measurements.average =
+            static_cast<float>(sum) /
+            static_cast<float>(profileSampleCount);
+
+        std::cout << "[INFO] " << lightType
+                  << " sloped self-shadow profile:";
+        for (const unsigned int brightness : profile)
+        {
+            std::cout << " " << brightness;
+        }
+
+        std::cout
+            << " | min=" << measurements.minimum
+            << " max=" << measurements.maximum
+            << " avg=" << measurements.average
+            << " fully-shadowed=" << measurements.fullyShadowed
+            << static_cast<char>(10);
+
+        return measurements;
+    };
+
+
     // The production directional matrix is identity, so the receiver's
     // projected depth is 0.5. A stored depth of 1.0 must be fully lit.
     REQUIRE_OPERATION(
@@ -2609,6 +2677,33 @@ int main()
                 "Matching sloped point geometry should produce the expected partial PCF self-shadow profile."
             );
 
+            const SlopedSelfShadowProfile pointProfile =
+                measureSlopedSelfShadowProfile("Point-light");
+
+            REQUIRE(
+                pointProfile.fullyShadowed == 0U,
+                "Interior point-light slope samples should not be fully shadowed."
+            );
+            REQUIRE(
+                pointProfile.minimum >= 24U &&
+                    pointProfile.minimum <= 40U,
+                "Point-light sloped self-shadow minimum should remain in the measured partial-shadow range."
+            );
+            REQUIRE(
+                pointProfile.maximum >= 96U &&
+                    pointProfile.maximum <= 120U,
+                "Point-light sloped self-shadow maximum should retain substantially illuminated samples."
+            );
+            REQUIRE(
+                pointProfile.maximum - pointProfile.minimum >= 48U,
+                "Point-light sloped self-shadow profile should expose measurable spatial variation."
+            );
+            REQUIRE(
+                pointProfile.average >= 65.0F &&
+                    pointProfile.average <= 90.0F,
+                "Point-light sloped self-shadow average should remain within the measured PCF range."
+            );
+
             std::cout
                 << "[PASS] Real sloped point caster produces "
                 << expectedSlopedPointSelfShadowBrightness
@@ -3219,6 +3314,33 @@ int main()
             "Real sloped spotlight caster and receiver self-shadow profile"
         ),
         "Matching sloped spotlight geometry should produce the expected partial PCF self-shadow profile."
+    );
+
+    const SlopedSelfShadowProfile spotlightProfile =
+        measureSlopedSelfShadowProfile("Spotlight");
+
+    REQUIRE(
+        spotlightProfile.fullyShadowed == 0U,
+        "Interior spotlight slope samples should not be fully shadowed."
+    );
+    REQUIRE(
+        spotlightProfile.minimum >= 80U &&
+            spotlightProfile.minimum <= 105U,
+        "Spotlight sloped self-shadow minimum should remain in the measured partial-shadow range."
+    );
+    REQUIRE(
+        spotlightProfile.maximum >= 110U &&
+            spotlightProfile.maximum <= 135U,
+        "Spotlight sloped self-shadow maximum should retain substantially illuminated samples."
+    );
+    REQUIRE(
+        spotlightProfile.maximum - spotlightProfile.minimum >= 20U,
+        "Spotlight sloped self-shadow profile should expose measurable spatial variation."
+    );
+    REQUIRE(
+        spotlightProfile.average >= 90.0F &&
+            spotlightProfile.average <= 110.0F,
+        "Spotlight sloped self-shadow average should remain within the measured PCF range."
     );
 
     std::cout
