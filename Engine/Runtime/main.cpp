@@ -3127,7 +3127,7 @@ int main(int argc, char* argv[])
         "Arrow keys: look left, right, up and down."
     );
     Core::LogInfo(
-        "Tab: shadow debug modes | PageUp/PageDown: select shadow map."
+        "Tab: shadow debug modes | Home/PageUp: next map | PageDown: previous map."
     );
 
     // Start with a visible cursor. The first click inside the window
@@ -3226,11 +3226,21 @@ int main(int argc, char* argv[])
 
         leftMouseWasDown = leftMouseDown;
 
+        const bool tabDown =
+            window->IsKeyDown(Platform::KeyCode::Tab);
+        // Home is an alternative because some keyboards and WSL
+        // input configurations do not deliver a PageUp key event.
+        const bool pageUpDown =
+            window->IsKeyDown(Platform::KeyCode::PageUp) ||
+            window->IsKeyDown(Platform::KeyCode::Home);
+        const bool pageDownDown =
+            window->IsKeyDown(Platform::KeyCode::PageDown);
+
         const Render::ShadowDebugUpdate debugInput =
             shadowDebugController.Update(
-                window->IsKeyDown(Platform::KeyCode::Tab),
-                window->IsKeyDown(Platform::KeyCode::PageUp),
-                window->IsKeyDown(Platform::KeyCode::PageDown)
+                tabDown,
+                pageUpDown,
+                pageDownDown
             );
 
         if (debugInput.modeChanged)
