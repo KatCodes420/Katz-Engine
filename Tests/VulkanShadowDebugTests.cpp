@@ -1514,15 +1514,18 @@ int main()
         "Production scene lighting uniforms should upload."
     );
 
-    const auto clearCascadeZero = [&](float depth) -> bool
+    const auto clearDirectionalCascade = [&](
+        std::size_t cascade,
+        float depth
+    ) -> bool
     {
-        if (!device.BeginFrame(error))
+        if (cascade >= 3U || !device.BeginFrame(error))
         {
             return false;
         }
 
         const bool clearOk =
-            device.BindRenderTarget(depthTargets[6U], error) &&
+            device.BindRenderTarget(depthTargets[6U + cascade], error) &&
             device.SetViewport(mapViewport, error) &&
             device.SetScissor(mapScissor, error) &&
             device.ClearColor({0.0F, 0.0F, 0.0F, 1.0F}, error) &&
@@ -1536,6 +1539,11 @@ int main()
         }
 
         return device.EndFrame(error);
+    };
+
+    const auto clearCascadeZero = [&](float depth) -> bool
+    {
+        return clearDirectionalCascade(0U, depth);
     };
 
     const auto renderProductionScene = [&](
@@ -1604,6 +1612,252 @@ int main()
             error
         );
     };
+
+    // Exercise production directional cascade selection and blending.
+    constexpr std::uint32_t cascadeTestCenterX = TargetWidth / 2U;
+    constexpr std::uint32_t cascadeTestCenterY = TargetHeight / 2U;
+    // The test camera keeps the receiver at the same screen size while
+    // changing its actual perspective view depth (gl_Position.w).
+    const CameraUniformData defaultCascadeTestCameraData = sceneCameraData;
+
+    const auto setCascadeTestViewDepth = [&](float viewDepth) -> bool
+    {
+        if (!std::isfinite(viewDepth) || viewDepth <= 0.0F)
+        {
+            error = "Cascade test view depth must be finite and positive.";
+            return false;
+        }
+
+        Katz::Math::CameraDesc cameraDesc{};
+        cameraDesc.transform.position = {
+            0.0F, 0.0F, viewDepth + 0.5F
+        };
+        cameraDesc.transform.rotation =
+            Katz::Math::Quaternion::FromEulerRadians({
+                0.0F, 0.0F, 0.0F
+            });
+        cameraDesc.projectionType =
+            Katz::Math::CameraProjectionType::Perspective;
+        cameraDesc.verticalFovRadians =
+            2.0F * std::atan(0.80F / viewDepth);
+        cameraDesc.aspectRatio =
+            static_cast<float>(TargetWidth) /
+            static_cast<float>(TargetHeight);
+        cameraDesc.nearPlane = 0.1F;
+        cameraDesc.farPlane = 120.0F;
+
+        const auto camera = Katz::Math::Camera::Create(cameraDesc, error);
+        if (!camera.has_value())
+        {
+            return false;
+        }
+
+        if (Katz::Math::Dot(
+                camera->GetForward(),
+                Katz::Math::Vector3{0.0F, 0.0F, -1.0F}
+            ) < 0.999F)
+        {
+            error = "Cascade test camera must look along negative Z.";
+            return false;
+        }
+
+        Katz::Render::CameraUniformData cameraData{};
+        if (!Katz::Render::BuildCameraUniformData(
+                *camera,
+                cameraData,
+                error
+            ))
+        {
+            return false;
+        }
+
+        sceneCameraData = cameraData;
+        return true;
+    };
+
+    struct ProductionCascadeSelectionCase final
+    {
+        float viewDepth;
+        std::size_t selectedCascade;
+        const char* label;
+    };
+
+    constexpr std::array<ProductionCascadeSelectionCase, 3U>
+        productionCascadeSelectionCases{{
+            {5.0F,  0U, "near"},
+            {24.0F, 1U, "middle"},
+            {60.0F, 2U, "far"}
+        }};
+
+    // Each cascade must independently control its own part of the view.
+    // A shadow in the next cascade must not affect the current cascade.
+    for (const ProductionCascadeSelectionCase& testCase :
+         productionCascadeSelectionCases)
+    {
+        REQUIRE_OPERATION(
+            setCascadeTestViewDepth(testCase.viewDepth),
+            "Production cascade test camera should be configured."
+        );
+
+        for (std::size_t cascade = 0U; cascade < 3U; ++cascade)
+        {
+            REQUIRE_OPERATION(
+                clearDirectionalCascade(cascade, 1.0F),
+                "All production cascade maps should initialize as fully lit."
+            );
+        }
+
+        const std::size_t nonSelectedCascade =
+            (testCase.selectedCascade + 1U) % 3U;
+
+        REQUIRE_OPERATION(
+            clearDirectionalCascade(nonSelectedCascade, 0.0F),
+            "Non-selected cascade should receive the shadow test depth."
+        );
+
+        REQUIRE_OPERATION(
+            renderProductionScene(),
+            "Production scene should render the non-selected cascade case."
+        );
+
+        REQUIRE(
+            checkPixel(
+                cascadeTestCenterX,
+                cascadeTestCenterY,
+                {255U, 255U, 255U, 255U},
+                8U,
+                std::string("Non-selected cascade isolation: ") +
+                    testCase.label
+            ),
+            "A shadow in a non-selected cascade must not shadow this receiver."
+        );
+
+        REQUIRE_OPERATION(
+            clearDirectionalCascade(nonSelectedCascade, 1.0F),
+            "Non-selected cascade should return to fully lit depth."
+        );
+
+        REQUIRE_OPERATION(
+            clearDirectionalCascade(testCase.selectedCascade, 0.0F),
+            "Selected cascade should receive the shadow test depth."
+        );
+
+        REQUIRE_OPERATION(
+            renderProductionScene(),
+            "Production scene should render the selected cascade case."
+        );
+
+        REQUIRE(
+            checkPixel(
+                cascadeTestCenterX,
+                cascadeTestCenterY,
+                {0U, 0U, 0U, 255U},
+                8U,
+                std::string("Selected production cascade: ") +
+                    testCase.label
+            ),
+            "The selected cascade must shadow its receiver."
+        );
+
+        std::cout
+            << "[PASS] Production "
+            << testCase.label
+            << " cascade selection at view depth "
+            << testCase.viewDepth
+            << ".\n";
+    }
+
+    // At the center of each blend band, smoothstep must combine the two
+    // neighboring cascade visibilities equally (50% shadow, 50% lit).
+    constexpr std::array<float, 2U> cascadeBlendMidpoints{
+        12.0F, 36.0F
+    };
+
+    for (std::size_t blendIndex = 0U;
+         blendIndex < cascadeBlendMidpoints.size();
+         ++blendIndex)
+    {
+        const float viewDepth = cascadeBlendMidpoints[blendIndex];
+        const std::size_t nearCascade = blendIndex;
+        const std::size_t farCascade = blendIndex + 1U;
+
+        REQUIRE_OPERATION(
+            setCascadeTestViewDepth(viewDepth),
+            "Cascade blend midpoint camera should be configured."
+        );
+
+        REQUIRE_OPERATION(
+            clearDirectionalCascade(0U, 1.0F),
+            "Cascade zero should initialize for blend testing."
+        );
+        REQUIRE_OPERATION(
+            clearDirectionalCascade(1U, 1.0F),
+            "Cascade one should initialize for blend testing."
+        );
+        REQUIRE_OPERATION(
+            clearDirectionalCascade(2U, 1.0F),
+            "Cascade two should initialize for blend testing."
+        );
+
+        REQUIRE_OPERATION(
+            clearDirectionalCascade(nearCascade, 0.0F),
+            "Near side of cascade blend should be shadowed."
+        );
+
+        REQUIRE_OPERATION(
+            renderProductionScene(),
+            "Production scene should render the first cascade blend midpoint."
+        );
+
+        REQUIRE(
+            checkPixel(
+                cascadeTestCenterX,
+                cascadeTestCenterY,
+                {128U, 128U, 128U, 255U},
+                12U,
+                std::string("Cascade blend midpoint at view depth ") +
+                    std::to_string(viewDepth)
+            ),
+            "Cascade midpoint should blend shadowed and lit maps equally."
+        );
+
+        REQUIRE_OPERATION(
+            clearDirectionalCascade(nearCascade, 1.0F),
+            "Near side of cascade blend should return to fully lit."
+        );
+
+        REQUIRE_OPERATION(
+            clearDirectionalCascade(farCascade, 0.0F),
+            "Far side of cascade blend should become shadowed."
+        );
+
+        REQUIRE_OPERATION(
+            renderProductionScene(),
+            "Production scene should render the reversed cascade blend midpoint."
+        );
+
+        REQUIRE(
+            checkPixel(
+                cascadeTestCenterX,
+                cascadeTestCenterY,
+                {128U, 128U, 128U, 255U},
+                12U,
+                std::string("Reversed cascade blend midpoint at view depth ") +
+                    std::to_string(viewDepth)
+            ),
+            "Reversing the cascade shadow maps should preserve the 50% blend."
+        );
+
+        std::cout
+            << "[PASS] Production cascade blend midpoint at view depth "
+            << viewDepth << ".\n";
+    }
+
+    // Restore the original camera used by the remaining shadow tests.
+    sceneCameraData = defaultCascadeTestCameraData;
+
+    std::cout
+        << "[PASS] All three production cascades and both blend bands.\n";
 
     // Render actual caster geometry into directional cascade zero using
     // the same depth-only pipeline as the runtime.
