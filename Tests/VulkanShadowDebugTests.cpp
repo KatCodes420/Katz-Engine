@@ -1685,6 +1685,54 @@ int main()
     std::cout
         << "[PASS] Production scene shader renders a fully-shadowed directional receiver.\n";
 
+    // Bias must suppress a small depth mismatch without detaching
+    // shadows when the caster is meaningfully closer to the light.
+    REQUIRE_OPERATION(
+        clearCascadeZero(0.4999F),
+        "Small depth-offset fixture should initialize."
+    );
+
+    REQUIRE_OPERATION(
+        renderProductionScene(),
+        "Scene should render the small depth-offset fixture."
+    );
+
+    REQUIRE(
+        checkPixel(
+            sceneCenterX,
+            sceneCenterY,
+            {255U, 255U, 255U, 255U},
+            5U,
+            "Shadow acne suppression at depth offset 0.0001"
+        ),
+        "A depth discrepancy smaller than the bias should remain illuminated."
+    );
+
+    REQUIRE_OPERATION(
+        clearCascadeZero(0.4995F),
+        "Large depth-offset fixture should initialize."
+    );
+
+    REQUIRE_OPERATION(
+        renderProductionScene(),
+        "Scene should render the large depth-offset fixture."
+    );
+
+    REQUIRE(
+        checkPixel(
+            sceneCenterX,
+            sceneCenterY,
+            {0U, 0U, 0U, 255U},
+            5U,
+            "Shadow retention at depth offset 0.0005"
+        ),
+        "A depth discrepancy larger than the bias should remain shadowed."
+    );
+
+    std::cout
+        << "[PASS] Directional shadow bias suppresses small depth errors "
+        << "without erasing larger shadows.\n";
+
     // Generate the cascade depth map by drawing the actual square caster.
     REQUIRE_OPERATION(
         renderShadowCaster(),
