@@ -937,6 +937,29 @@ int main()
         "Shadow caster vertex buffer should be created."
     );
 
+    // Match the sloped receiver triangle so the depth map contains
+    // the same world-space plane used by the production scene shader.
+    constexpr std::array<ShadowCasterVertex, 3U> slopedShadowCasterVertices{{
+        {-0.25F, -0.80F, 0.0669873F},
+        { 0.25F, -0.80F, 0.9330127F},
+        { 0.00F,  0.80F, 0.5000000F}
+    }};
+
+    BufferDesc slopedShadowCasterBufferDesc{};
+    slopedShadowCasterBufferDesc.sizeBytes =
+        sizeof(slopedShadowCasterVertices);
+    slopedShadowCasterBufferDesc.usage = BufferUsage::Vertex;
+
+    const BufferCreateResult slopedShadowCasterBuffer =
+        device.CreateBuffer(
+            slopedShadowCasterBufferDesc,
+            std::as_bytes(std::span{slopedShadowCasterVertices})
+        );
+    REQUIRE_CREATED(
+        slopedShadowCasterBuffer,
+        "Sloped depth-only caster vertex buffer should be created."
+    );
+
     // Match the inset quad coordinates used by the runtime.
     constexpr std::array<DebugVertex, 6U> vertices{{
         {0.52F, 0.10F, 0.0F, 0.0F},
@@ -1412,6 +1435,56 @@ int main()
         return device.EndFrame(error);
     };
 
+    // Render the same sloped plane used by the receiver into cascade zero.
+    const auto renderSlopedShadowCaster = [&]() -> bool
+    {
+        if (!device.WriteBuffer(
+                sceneCameraBuffer.handle,
+                0U,
+                std::as_bytes(std::span{&sceneCameraData, 1U}),
+                error
+            ) ||
+            !device.WriteBuffer(
+                sceneObjectBuffer.handle,
+                0U,
+                std::as_bytes(std::span{&sceneObjectData, 1U}),
+                error
+            ))
+        {
+            return false;
+        }
+
+        if (!device.BeginFrame(error))
+        {
+            return false;
+        }
+
+        const bool drawOk =
+            device.BindRenderTarget(depthTargets[6U], error) &&
+            device.SetViewport(mapViewport, error) &&
+            device.SetScissor(mapScissor, error) &&
+            device.ClearColor({0.0F, 0.0F, 0.0F, 1.0F}, error) &&
+            device.ClearDepth(1.0F, error) &&
+            device.BindGraphicsPipeline(shadowCasterPipeline.handle, error) &&
+            device.BindDescriptorSet(0U, sceneCameraSet.handle, error) &&
+            device.BindDescriptorSet(1U, sceneObjectSet.handle, error) &&
+            device.BindVertexBuffer(
+                slopedShadowCasterBuffer.handle,
+                0U,
+                error
+            ) &&
+            device.Draw(3U, 1U, 0U, 0U, error);
+
+        if (!drawOk)
+        {
+            std::string abortError;
+            device.AbortFrame(abortError);
+            return false;
+        }
+
+        return device.EndFrame(error);
+    };
+
     // Point-shadow fixtures use production-style perspective light matrices
     // and real receiver projections while exercising all six faces.
     const auto clearPointShadowFaceAtDepth =
@@ -1864,6 +1937,57 @@ int main()
     std::cout
         << "[PASS] Directional angle-dependent bias protects sloped receivers "
         << "without erasing larger shadows.\n";
+
+    // Measure self-shadowing with identical sloped caster and receiver
+    // geometry rendered through the production depth and scene pipelines.
+    REQUIRE_OPERATION(
+        clearCascadeZero(1.0F),
+        "Sloped self-shadow depth map should initialize."
+    );
+
+    REQUIRE_OPERATION(
+        renderSlopedShadowCaster(),
+        "Production depth pipeline should render the sloped caster."
+    );
+
+    REQUIRE_OPERATION(
+        renderProductionScene(false, true),
+        "Production scene should render the matching sloped receiver."
+    );
+
+    constexpr float expectedSlopedPcfVisibility = 0.75F;
+    const unsigned int expectedSlopedSelfShadowBrightness =
+        static_cast<unsigned int>(
+            slopedNormalLightDot *
+            expectedSlopedPcfVisibility *
+            255.0F + 0.5F
+        );
+
+    REQUIRE(
+        expectedSlopedSelfShadowBrightness == 96U,
+        "Sloped self-shadow expected brightness should match the weighted PCF calculation."
+    );
+
+    REQUIRE(
+        checkPixel(
+            sceneCenterX,
+            sceneCenterY,
+            {
+                expectedSlopedSelfShadowBrightness,
+                expectedSlopedSelfShadowBrightness,
+                expectedSlopedSelfShadowBrightness,
+                255U
+            },
+            16U,
+            "Real sloped caster and receiver self-shadow profile"
+        ),
+        "Matching sloped geometry should produce the expected partial PCF self-shadow profile."
+    );
+
+    std::cout
+        << "[PASS] Real sloped caster produces the expected "
+        << expectedSlopedSelfShadowBrightness
+        << "/255 self-shadow PCF brightness.\n";
 
     // Generate the cascade depth map by drawing the actual square caster.
     REQUIRE_OPERATION(
