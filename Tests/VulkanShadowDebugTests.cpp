@@ -861,6 +861,28 @@ int main()
         "Negative-normal receiver vertex buffer should be created."
     );
 
+    // Tilt the receiver around Y. Its normal has a 0.5 dot product
+    // with the +Z directional light, increasing the required bias.
+    constexpr std::array<SceneVertex, 3U> slopedSceneVertices{{
+        {-0.25F, -0.80F, 0.0669873F, 1.0F, 1.0F, 1.0F, -0.8660254F, 0.0F, 0.5F},
+        { 0.25F, -0.80F, 0.9330127F, 1.0F, 1.0F, 1.0F, -0.8660254F, 0.0F, 0.5F},
+        { 0.00F,  0.80F, 0.5000000F, 1.0F, 1.0F, 1.0F, -0.8660254F, 0.0F, 0.5F}
+    }};
+
+    BufferDesc slopedSceneVertexBufferDesc{};
+    slopedSceneVertexBufferDesc.sizeBytes = sizeof(slopedSceneVertices);
+    slopedSceneVertexBufferDesc.usage = BufferUsage::Vertex;
+
+    const BufferCreateResult slopedSceneVertexBuffer =
+        device.CreateBuffer(
+            slopedSceneVertexBufferDesc,
+            std::as_bytes(std::span{slopedSceneVertices})
+        );
+    REQUIRE_CREATED(
+        slopedSceneVertexBuffer,
+        "Sloped receiver vertex buffer should be created."
+    );
+
     // Match the runtime's depth-only shadow pipeline.
     GraphicsPipelineDesc shadowCasterPipelineDesc{};
     shadowCasterPipelineDesc.vertexShader = shadowVertexShader.handle;
@@ -1293,7 +1315,8 @@ int main()
     };
 
     const auto renderProductionScene = [&](
-        bool useNegativeZNormal = false
+        bool useNegativeZNormal = false,
+        bool useSlopedReceiver = false
     ) -> bool
     {
         if (!device.WriteBuffer(
@@ -1329,9 +1352,11 @@ int main()
             device.BindDescriptorSet(3U, sceneShadowSet.handle, error) &&
             device.BindDescriptorSet(4U, shadowSet.handle, error) &&
             device.BindVertexBuffer(
-                useNegativeZNormal
-                    ? negativeNormalSceneVertexBuffer.handle
-                    : sceneVertexBuffer.handle,
+                useSlopedReceiver
+                    ? slopedSceneVertexBuffer.handle
+                    : (useNegativeZNormal
+                        ? negativeNormalSceneVertexBuffer.handle
+                        : sceneVertexBuffer.handle),
                 0U,
                 error
             ) &&
@@ -1737,6 +1762,107 @@ int main()
 
     std::cout
         << "[PASS] Directional shadow bias suppresses small depth errors "
+        << "without erasing larger shadows.\n";
+
+    // Verify that angle-dependent bias protects a sloped receiver.
+    constexpr float minimumDirectionalBias = 0.0002F;
+    constexpr float slopedNormalLightDot = 0.5F;
+    constexpr float expectedSlopedBias =
+        0.0010F * (1.0F - slopedNormalLightDot);
+    constexpr float slopedDepthOffset = 0.0004F;
+    constexpr float excessiveSlopedDepthOffset = 0.0006F;
+
+    REQUIRE(
+        minimumDirectionalBias < slopedDepthOffset &&
+            slopedDepthOffset < expectedSlopedBias &&
+            expectedSlopedBias < excessiveSlopedDepthOffset,
+        "Sloped test offsets should bracket the angle-dependent bias."
+    );
+
+    // Calculate the interpolated plane depth at the center pixel.
+    const float sceneCenterNdcX =
+        (2.0F * (static_cast<float>(sceneCenterX) + 0.5F) /
+            static_cast<float>(TargetWidth)) - 1.0F;
+    constexpr float slopedDepthGradient = 1.7320508F;
+    const float slopedReceiverDepth =
+        0.5F + slopedDepthGradient * sceneCenterNdcX;
+
+    REQUIRE(
+        slopedReceiverDepth > 0.0F && slopedReceiverDepth < 1.0F,
+        "Sloped receiver sample depth should remain inside the clip range."
+    );
+
+    // Establish the expected half-intensity diffuse response without shadows.
+    REQUIRE_OPERATION(
+        clearCascadeZero(1.0F),
+        "Sloped receiver baseline depth map should initialize."
+    );
+
+    REQUIRE_OPERATION(
+        renderProductionScene(false, true),
+        "Sloped receiver baseline should render."
+    );
+
+    REQUIRE(
+        checkPixel(
+            sceneCenterX,
+            sceneCenterY,
+            {128U, 128U, 128U, 255U},
+            18U,
+            "Unshadowed sloped directional receiver"
+        ),
+        "Sloped receiver should produce the expected half-intensity diffuse response."
+    );
+
+    // This offset exceeds the minimum bias but is smaller than the
+    // angle-dependent bias. The receiver should therefore remain lit.
+    REQUIRE_OPERATION(
+        clearCascadeZero(slopedReceiverDepth - slopedDepthOffset),
+        "Sloped receiver bias-threshold depth map should initialize."
+    );
+
+    REQUIRE_OPERATION(
+        renderProductionScene(false, true),
+        "Sloped receiver should render with the bias-threshold depth map."
+    );
+
+    REQUIRE(
+        checkPixel(
+            sceneCenterX,
+            sceneCenterY,
+            {128U, 128U, 128U, 255U},
+            18U,
+            "Angle-dependent bias on sloped directional receiver"
+        ),
+        "Angle-dependent bias should keep the sloped receiver illuminated."
+    );
+
+    // A discrepancy larger than the angle-dependent bias must still shadow.
+    REQUIRE_OPERATION(
+        clearCascadeZero(
+            slopedReceiverDepth - excessiveSlopedDepthOffset
+        ),
+        "Large sloped receiver depth-offset fixture should initialize."
+    );
+
+    REQUIRE_OPERATION(
+        renderProductionScene(false, true),
+        "Sloped receiver should render with the larger depth offset."
+    );
+
+    REQUIRE(
+        checkPixel(
+            sceneCenterX,
+            sceneCenterY,
+            {0U, 0U, 0U, 255U},
+            5U,
+            "Sloped directional receiver beyond angle-dependent bias"
+        ),
+        "A depth discrepancy larger than the angle-dependent bias should remain shadowed."
+    );
+
+    std::cout
+        << "[PASS] Directional angle-dependent bias protects sloped receivers "
         << "without erasing larger shadows.\n";
 
     // Generate the cascade depth map by drawing the actual square caster.
