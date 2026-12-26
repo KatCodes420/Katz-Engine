@@ -1798,6 +1798,262 @@ int main()
     std::cout
         << "[PASS] All six point-shadow faces pass lit-isolation and shadowed-pixel tests.\\n";
 
+
+    // End-to-end spotlight shadow test using the production camera,
+    // depth-only caster pipeline, scene shader, and Vulkan pixel readback.
+    constexpr Katz::Math::Vector3 spotlightPosition{0.0F, 0.0F, 2.0F};
+    constexpr Katz::Math::Vector3 spotlightDirection{0.0F, 0.0F, -1.0F};
+    constexpr float spotlightOuterAngle = 0.18F;
+    constexpr float spotlightInnerAngle = 0.10F;
+    constexpr float spotlightRange = 10.0F;
+
+    Katz::Math::CameraDesc spotlightCameraDesc{};
+    spotlightCameraDesc.transform.position = spotlightPosition;
+    spotlightCameraDesc.transform.rotation =
+        Katz::Math::Quaternion::FromEulerRadians({
+            std::asin(spotlightDirection.y),
+            std::atan2(-spotlightDirection.x, -spotlightDirection.z),
+            0.0F
+        });
+    spotlightCameraDesc.projectionType =
+        Katz::Math::CameraProjectionType::Perspective;
+    spotlightCameraDesc.verticalFovRadians = spotlightOuterAngle * 2.0F;
+    spotlightCameraDesc.aspectRatio = 1.0F;
+    spotlightCameraDesc.nearPlane = 0.1F;
+    spotlightCameraDesc.farPlane = spotlightRange;
+
+    const auto spotlightCamera = Katz::Math::Camera::Create(
+        spotlightCameraDesc,
+        error
+    );
+
+    REQUIRE(
+        spotlightCamera.has_value(),
+        "Production-style spotlight camera should be valid."
+    );
+
+    REQUIRE(
+        Katz::Math::Dot(
+            spotlightCamera->GetForward(),
+            spotlightDirection
+        ) > 0.999F,
+        "Spotlight camera should look along the configured light direction."
+    );
+
+    sceneShadowData.spotLightViewProjection =
+        spotlightCamera->GetViewProjectionMatrix().Data();
+    sceneShadowData.spotLightPositionRange = {
+        spotlightPosition.x,
+        spotlightPosition.y,
+        spotlightPosition.z,
+        spotlightRange
+    };
+
+    // Disable directional and point lighting. Only spotlight zero contributes.
+    sceneLightingData.lighting.lightColorIntensity = {
+        0.0F, 0.0F, 0.0F, 0.0F
+    };
+    sceneLightingData.lighting.surfaceResponse = {
+        0.0F, 1.0F, 0.0F, 1.0F
+    };
+
+    auto& spotlightUniform = sceneLightingData.lighting.spotLights[0U];
+    spotlightUniform.positionRange = {
+        spotlightPosition.x,
+        spotlightPosition.y,
+        spotlightPosition.z,
+        spotlightRange
+    };
+    spotlightUniform.directionOuterCos = {
+        spotlightDirection.x,
+        spotlightDirection.y,
+        spotlightDirection.z,
+        std::cos(spotlightOuterAngle)
+    };
+    spotlightUniform.colorIntensity = {
+        1.0F, 1.0F, 1.0F, 1.0F
+    };
+    spotlightUniform.attenuationInnerCos = {
+        1.0F,
+        0.0F,
+        0.0F,
+        std::cos(spotlightInnerAngle)
+    };
+
+    REQUIRE_OPERATION(
+        device.WriteBuffer(
+            uniformBuffer.handle,
+            0U,
+            std::as_bytes(std::span{&sceneLightingData, 1U}),
+            error
+        ) &&
+        device.WriteBuffer(
+            sceneShadowBuffer.handle,
+            0U,
+            std::as_bytes(std::span{&sceneShadowData, 1U}),
+            error
+        ),
+        "Spotlight lighting and camera uniforms should upload."
+    );
+
+    const auto clearSpotlightShadow = [&]() -> bool
+    {
+        if (!device.BeginFrame(error))
+        {
+            return false;
+        }
+
+        const bool clearOk =
+            device.BindRenderTarget(depthTargets[9U], error) &&
+            device.SetViewport(mapViewport, error) &&
+            device.SetScissor(mapScissor, error) &&
+            device.ClearColor({0.0F, 0.0F, 0.0F, 1.0F}, error) &&
+            device.ClearDepth(1.0F, error);
+
+        if (!clearOk)
+        {
+            std::string abortError;
+            device.AbortFrame(abortError);
+            return false;
+        }
+
+        return device.EndFrame(error);
+    };
+
+    REQUIRE_OPERATION(
+        clearSpotlightShadow(),
+        "Spotlight depth map should start fully lit."
+    );
+
+    REQUIRE_OPERATION(
+        renderProductionScene(),
+        "Scene should render with an empty spotlight shadow map."
+    );
+
+    REQUIRE(
+        checkPixel(
+            sceneCenterX,
+            sceneCenterY,
+            {255U, 255U, 255U, 255U},
+            8U,
+            "Unshadowed spotlight center receiver"
+        ),
+        "Receiver inside an unobstructed spotlight cone should be illuminated."
+    );
+
+    // A small real caster sits halfway between the light and receiver.
+    // Reducing its scale leaves a nearby receiver pixel outside its shadow.
+    Katz::Math::Transform3D spotlightCasterTransform{};
+    spotlightCasterTransform.position = {0.0F, 0.0F, 1.25F};
+    spotlightCasterTransform.rotation =
+        spotlightCameraDesc.transform.rotation;
+    spotlightCasterTransform.scale = {0.10F, 0.10F, 0.10F};
+
+    Katz::Render::ObjectUniformData spotlightCasterObjectData{};
+    spotlightCasterObjectData.model =
+        spotlightCasterTransform.GetMatrix().Data();
+
+    Katz::Render::CameraUniformData spotlightCasterCameraData{};
+    REQUIRE_OPERATION(
+        Katz::Render::BuildCameraUniformData(
+            *spotlightCamera,
+            spotlightCasterCameraData,
+            error
+        ),
+        "Spotlight depth camera uniforms should be generated."
+    );
+
+    const auto renderSpotlightShadowCaster = [&]() -> bool
+    {
+        if (!device.WriteBuffer(
+                sceneCameraBuffer.handle,
+                0U,
+                std::as_bytes(std::span{&spotlightCasterCameraData, 1U}),
+                error
+            ) ||
+            !device.WriteBuffer(
+                sceneObjectBuffer.handle,
+                0U,
+                std::as_bytes(std::span{&spotlightCasterObjectData, 1U}),
+                error
+            ))
+        {
+            return false;
+        }
+
+        if (!device.BeginFrame(error))
+        {
+            return false;
+        }
+
+        const bool drawOk =
+            device.BindRenderTarget(depthTargets[9U], error) &&
+            device.SetViewport(mapViewport, error) &&
+            device.SetScissor(mapScissor, error) &&
+            device.ClearColor({0.0F, 0.0F, 0.0F, 1.0F}, error) &&
+            device.ClearDepth(1.0F, error) &&
+            device.BindGraphicsPipeline(shadowCasterPipeline.handle, error) &&
+            device.BindDescriptorSet(0U, sceneCameraSet.handle, error) &&
+            device.BindDescriptorSet(1U, sceneObjectSet.handle, error) &&
+            device.BindVertexBuffer(shadowCasterBuffer.handle, 0U, error) &&
+            device.Draw(6U, 1U, 0U, 0U, error);
+
+        if (!drawOk)
+        {
+            std::string abortError;
+            device.AbortFrame(abortError);
+            return false;
+        }
+
+        return device.EndFrame(error);
+    };
+
+    REQUIRE_OPERATION(
+        renderSpotlightShadowCaster(),
+        "Production depth-only pipeline should render the spotlight caster."
+    );
+
+    REQUIRE_OPERATION(
+        renderProductionScene(),
+        "Scene should render using the generated spotlight caster depth."
+    );
+
+    REQUIRE(
+        checkPixel(
+            sceneCenterX,
+            sceneCenterY,
+            {0U, 0U, 0U, 255U},
+            8U,
+            "Receiver behind spotlight caster"
+        ),
+        "A real spotlight caster should shadow the center receiver."
+    );
+
+    REQUIRE(
+        checkPixel(
+            76U,
+            sceneCenterY,
+            {190U, 190U, 190U, 255U},
+            55U,
+            "Receiver inside spotlight cone but outside caster shadow"
+        ),
+        "Receiver outside the caster projection but inside the cone should remain lit."
+    );
+
+    REQUIRE(
+        checkPixel(
+            84U,
+            sceneCenterY,
+            {0U, 0U, 0U, 255U},
+            8U,
+            "Receiver outside spotlight cone"
+        ),
+        "Receiver outside the spotlight cone should receive no spotlight illumination."
+    );
+
+    std::cout
+        << "[PASS] Spotlight caster, lit receiver, and cone cutoff pixels match expectations.\n";
+
     std::cout << "Katz.Render.VulkanShadowDebug: PASS\n";
 
     return EXIT_SUCCESS;
