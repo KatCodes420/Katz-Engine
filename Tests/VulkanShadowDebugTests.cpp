@@ -960,6 +960,78 @@ int main()
         "Sloped depth-only caster vertex buffer should be created."
     );
 
+    // Update both buffers with matching geometry for a chosen surface angle.
+    // The center remains at z=0.5; the triangle narrows as the slope increases
+    // so its depth remains inside the normalized clip range.
+    const auto updateSlopedReceiverAngle =
+        [&](float angleRadians) -> bool
+    {
+        const float sine = std::sin(angleRadians);
+        const float cosine = std::cos(angleRadians);
+
+        if (!std::isfinite(sine) ||
+            !std::isfinite(cosine) ||
+            sine <= 0.0F ||
+            cosine <= 0.0F)
+        {
+            return false;
+        }
+
+        const float slope = sine / cosine;
+        constexpr float maximumDepthExcursion = 0.4330127F;
+        const float candidateHalfWidth =
+            maximumDepthExcursion / slope;
+        constexpr float maximumHalfWidth = 0.25F;
+        const float halfWidth =
+            candidateHalfWidth < maximumHalfWidth
+                ? candidateHalfWidth
+                : maximumHalfWidth;
+
+        if (!std::isfinite(slope) ||
+            !std::isfinite(halfWidth) ||
+            slope <= 0.0F ||
+            halfWidth <= 0.0F)
+        {
+            return false;
+        }
+
+        const std::array<SceneVertex, 3U> receiverVertices{{
+            {
+                -halfWidth, -0.80F, 0.5F - slope * halfWidth,
+                1.0F, 1.0F, 1.0F, -sine, 0.0F, cosine
+            },
+            {
+                halfWidth, -0.80F, 0.5F + slope * halfWidth,
+                1.0F, 1.0F, 1.0F, -sine, 0.0F, cosine
+            },
+            {
+                0.0F, 0.80F, 0.5F,
+                1.0F, 1.0F, 1.0F, -sine, 0.0F, cosine
+            }
+        }};
+
+        const std::array<ShadowCasterVertex, 3U> casterVertices{{
+            {-halfWidth, -0.80F, 0.5F - slope * halfWidth},
+            { halfWidth, -0.80F, 0.5F + slope * halfWidth},
+            { 0.0F,       0.80F, 0.5F}
+        }};
+
+        return (
+            device.WriteBuffer(
+                slopedSceneVertexBuffer.handle,
+                0U,
+                std::as_bytes(std::span{receiverVertices}),
+                error
+            ) &&
+            device.WriteBuffer(
+                slopedShadowCasterBuffer.handle,
+                0U,
+                std::as_bytes(std::span{casterVertices}),
+                error
+            )
+        );
+    };
+
     // Match the inset quad coordinates used by the runtime.
     constexpr std::array<DebugVertex, 6U> vertices{{
         {0.52F, 0.10F, 0.0F, 0.0F},
@@ -1804,6 +1876,27 @@ int main()
     constexpr std::uint32_t sceneCenterX = TargetWidth / 2U;
     constexpr std::uint32_t sceneCenterY = TargetHeight / 2U;
 
+    struct SlopedBiasAngleCase
+    {
+        const char* label;
+        float radians;
+    };
+
+    constexpr std::array<SlopedBiasAngleCase, 4U> slopedBiasAngleCases{{
+        {"30 degrees", 0.523598776F},
+        {"45 degrees", 0.785398163F},
+        {"60 degrees", 1.047197551F},
+        {"75 degrees", 1.308996939F}
+    }};
+
+    constexpr float baselineSlopedAngleRadians = 1.047197551F;
+    const float slopedNormalLightDot = std::cos(baselineSlopedAngleRadians);
+    constexpr float slopedDepthGradient = 1.7320508F;
+
+    const float sceneCenterNdcX =
+        (2.0F * (static_cast<float>(sceneCenterX) + 0.5F) /
+            static_cast<float>(TargetWidth)) - 1.0F;
+
     struct SlopedSelfShadowProfile
     {
         unsigned int minimum{255U};
@@ -1972,106 +2065,131 @@ int main()
         << "[PASS] Directional shadow bias suppresses small depth errors "
         << "without erasing larger shadows.\n";
 
-    // Verify that angle-dependent bias protects a sloped receiver.
+    // Verify directional angle-dependent bias at four surface angles.
     constexpr float minimumDirectionalBias = 0.0002F;
-    constexpr float slopedNormalLightDot = 0.5F;
-    constexpr float expectedSlopedBias =
-        0.0010F * (1.0F - slopedNormalLightDot);
-    constexpr float slopedDepthOffset = 0.0004F;
-    constexpr float excessiveSlopedDepthOffset = 0.0006F;
 
-    REQUIRE(
-        minimumDirectionalBias < slopedDepthOffset &&
-            slopedDepthOffset < expectedSlopedBias &&
-            expectedSlopedBias < excessiveSlopedDepthOffset,
-        "Sloped test offsets should bracket the angle-dependent bias."
-    );
+    for (const SlopedBiasAngleCase& angleCase : slopedBiasAngleCases)
+    {
+        REQUIRE_OPERATION(
+            updateSlopedReceiverAngle(angleCase.radians),
+            "Directional angle case should update matching receiver and caster geometry."
+        );
 
-    // Calculate the interpolated plane depth at the center pixel.
-    const float sceneCenterNdcX =
-        (2.0F * (static_cast<float>(sceneCenterX) + 0.5F) /
-            static_cast<float>(TargetWidth)) - 1.0F;
-    constexpr float slopedDepthGradient = 1.7320508F;
-    const float slopedReceiverDepth =
-        0.5F + slopedDepthGradient * sceneCenterNdcX;
+        const float slope = std::tan(angleCase.radians);
+        const float receiverDepth =
+            0.5F + slope * sceneCenterNdcX;
+        const float normalLightDot = std::cos(angleCase.radians);
 
-    REQUIRE(
-        slopedReceiverDepth > 0.0F && slopedReceiverDepth < 1.0F,
-        "Sloped receiver sample depth should remain inside the clip range."
-    );
+        const float biasCandidate =
+            0.0010F * (1.0F - normalLightDot);
+        const float expectedBias =
+            biasCandidate > minimumDirectionalBias
+                ? biasCandidate
+                : minimumDirectionalBias;
 
-    // Establish the expected half-intensity diffuse response without shadows.
+        const float belowBiasOffset = expectedBias * 0.75F;
+        const float aboveBiasOffset = expectedBias * 1.25F;
+
+        REQUIRE(
+            receiverDepth > aboveBiasOffset &&
+                belowBiasOffset < expectedBias &&
+                expectedBias < aboveBiasOffset,
+            "Directional angle test offsets should bracket the calculated bias."
+        );
+
+        const unsigned int expectedBrightness =
+            static_cast<unsigned int>(
+                normalLightDot * 255.0F + 0.5F
+            );
+        const std::array<unsigned int, 4U> expectedPixel{
+            expectedBrightness,
+            expectedBrightness,
+            expectedBrightness,
+            255U
+        };
+
+        // A clear depth of 1.0 establishes the unshadowed diffuse response.
+        REQUIRE_OPERATION(
+            clearCascadeZero(1.0F),
+            "Directional angle baseline depth map should initialize."
+        );
+
+        REQUIRE_OPERATION(
+            renderProductionScene(false, true),
+            "Directional angle baseline receiver should render."
+        );
+
+        REQUIRE(
+            checkPixel(
+                sceneCenterX,
+                sceneCenterY,
+                expectedPixel,
+                18U,
+                "Unshadowed directional receiver at " +
+                    std::string(angleCase.label)
+            ),
+            "Directional receiver should have the expected diffuse brightness."
+        );
+
+        // A depth discrepancy below the calculated bias must remain lit.
+        REQUIRE_OPERATION(
+            clearCascadeZero(receiverDepth - belowBiasOffset),
+            "Directional below-bias depth map should initialize."
+        );
+
+        REQUIRE_OPERATION(
+            renderProductionScene(false, true),
+            "Directional below-bias receiver should render."
+        );
+
+        REQUIRE(
+            checkPixel(
+                sceneCenterX,
+                sceneCenterY,
+                expectedPixel,
+                18U,
+                "Directional receiver below bias at " +
+                    std::string(angleCase.label)
+            ),
+            "Directional bias should preserve receivers below its threshold."
+        );
+
+        // A depth discrepancy above the calculated bias must be shadowed.
+        REQUIRE_OPERATION(
+            clearCascadeZero(receiverDepth - aboveBiasOffset),
+            "Directional above-bias depth map should initialize."
+        );
+
+        REQUIRE_OPERATION(
+            renderProductionScene(false, true),
+            "Directional above-bias receiver should render."
+        );
+
+        REQUIRE(
+            checkPixel(
+                sceneCenterX,
+                sceneCenterY,
+                {0U, 0U, 0U, 255U},
+                5U,
+                "Directional receiver above bias at " +
+                    std::string(angleCase.label)
+            ),
+            "Directional bias should not erase shadows above its threshold."
+        );
+
+        std::cout
+            << "[PASS] Directional bias threshold at "
+            << angleCase.label << ".\n";
+    }
+
     REQUIRE_OPERATION(
-        clearCascadeZero(1.0F),
-        "Sloped receiver baseline depth map should initialize."
-    );
-
-    REQUIRE_OPERATION(
-        renderProductionScene(false, true),
-        "Sloped receiver baseline should render."
-    );
-
-    REQUIRE(
-        checkPixel(
-            sceneCenterX,
-            sceneCenterY,
-            {128U, 128U, 128U, 255U},
-            18U,
-            "Unshadowed sloped directional receiver"
-        ),
-        "Sloped receiver should produce the expected half-intensity diffuse response."
-    );
-
-    // This offset exceeds the minimum bias but is smaller than the
-    // angle-dependent bias. The receiver should therefore remain lit.
-    REQUIRE_OPERATION(
-        clearCascadeZero(slopedReceiverDepth - slopedDepthOffset),
-        "Sloped receiver bias-threshold depth map should initialize."
-    );
-
-    REQUIRE_OPERATION(
-        renderProductionScene(false, true),
-        "Sloped receiver should render with the bias-threshold depth map."
-    );
-
-    REQUIRE(
-        checkPixel(
-            sceneCenterX,
-            sceneCenterY,
-            {128U, 128U, 128U, 255U},
-            18U,
-            "Angle-dependent bias on sloped directional receiver"
-        ),
-        "Angle-dependent bias should keep the sloped receiver illuminated."
-    );
-
-    // A discrepancy larger than the angle-dependent bias must still shadow.
-    REQUIRE_OPERATION(
-        clearCascadeZero(
-            slopedReceiverDepth - excessiveSlopedDepthOffset
-        ),
-        "Large sloped receiver depth-offset fixture should initialize."
-    );
-
-    REQUIRE_OPERATION(
-        renderProductionScene(false, true),
-        "Sloped receiver should render with the larger depth offset."
-    );
-
-    REQUIRE(
-        checkPixel(
-            sceneCenterX,
-            sceneCenterY,
-            {0U, 0U, 0U, 255U},
-            5U,
-            "Sloped directional receiver beyond angle-dependent bias"
-        ),
-        "A depth discrepancy larger than the angle-dependent bias should remain shadowed."
+        updateSlopedReceiverAngle(baselineSlopedAngleRadians),
+        "The standard 60-degree receiver geometry should be restored."
     );
 
     std::cout
-        << "[PASS] Directional angle-dependent bias protects sloped receivers "
-        << "without erasing larger shadows.\n";
+        << "[PASS] Directional angle-dependent bias protects receivers "
+        << "from 30 through 75 degrees.\n";
 
     // Measure self-shadowing with identical sloped caster and receiver
     // geometry rendered through the production depth and scene pipelines.
@@ -2595,6 +2713,180 @@ int main()
 
             std::cout
                 << "[PASS] Point-shadow angle-dependent bias protects sloped receivers.\n";
+        }
+
+        // Extend point-light bias coverage across four receiver angles.
+        if (face == 5U)
+        {
+            constexpr float multiAngleMinimumPointBias = 0.00025F;
+
+            const float multiAnglePointNdcY =
+                (2.0F * (static_cast<float>(sceneCenterY) + 0.5F) /
+                    static_cast<float>(TargetHeight)) - 1.0F;
+
+            for (const SlopedBiasAngleCase& angleCase : slopedBiasAngleCases)
+            {
+                REQUIRE_OPERATION(
+                    updateSlopedReceiverAngle(angleCase.radians),
+                    "Point multi-angle geometry should update."
+                );
+
+                const float slope = std::tan(angleCase.radians);
+                const Katz::Math::Vector3 receiverPosition{
+                    sceneCenterNdcX,
+                    multiAnglePointNdcY,
+                    0.5F + slope * sceneCenterNdcX
+                };
+
+                const Katz::Math::Vector4 receiverClip =
+                    pointShadowCameras[face]->GetViewProjectionMatrix().Transform({
+                        receiverPosition.x,
+                        receiverPosition.y,
+                        receiverPosition.z,
+                        1.0F
+                    });
+
+                REQUIRE(
+                    std::isfinite(receiverClip.w) &&
+                        receiverClip.w > 0.0001F,
+                    "Point multi-angle receiver should be in front of its camera."
+                );
+
+                const float receiverDepth =
+                    receiverClip.z / receiverClip.w;
+
+                REQUIRE(
+                    std::isfinite(receiverDepth) &&
+                        receiverDepth > 0.0F &&
+                        receiverDepth < 1.0F,
+                    "Point multi-angle receiver depth should be inside the clip range."
+                );
+
+                const Katz::Math::Vector3 receiverNormal{
+                    -std::sin(angleCase.radians),
+                    0.0F,
+                    std::cos(angleCase.radians)
+                };
+
+                Katz::Math::Vector3 directionToLight{};
+                REQUIRE(
+                    Katz::Math::TryNormalize(
+                        activePointLightPosition - receiverPosition,
+                        directionToLight
+                    ),
+                    "Point multi-angle light direction should be normalizable."
+                );
+
+                const float normalLightDot =
+                    Katz::Math::Dot(receiverNormal, directionToLight);
+
+                REQUIRE(
+                    normalLightDot > 0.0F && normalLightDot < 1.0F,
+                    "Point multi-angle receiver should face its light."
+                );
+
+                const float biasCandidate =
+                    0.0012F * (1.0F - normalLightDot);
+                const float expectedBias =
+                    biasCandidate > multiAngleMinimumPointBias
+                        ? biasCandidate
+                        : multiAngleMinimumPointBias;
+
+                const float belowBiasOffset = expectedBias * 0.75F;
+                const float aboveBiasOffset = expectedBias * 1.25F;
+
+                REQUIRE(
+                    std::isfinite(expectedBias) &&
+                        receiverDepth > aboveBiasOffset,
+                    "Point multi-angle bias offsets should be valid."
+                );
+
+                const unsigned int expectedBrightness =
+                    static_cast<unsigned int>(
+                        normalLightDot * 255.0F + 0.5F
+                    );
+                const std::array<unsigned int, 4U> expectedPixel{
+                    expectedBrightness,
+                    expectedBrightness,
+                    expectedBrightness,
+                    255U
+                };
+
+                REQUIRE_OPERATION(
+                    clearPointShadowFaceAtDepth(face, 1.0F),
+                    "Point multi-angle baseline depth should initialize."
+                );
+                REQUIRE_OPERATION(
+                    renderProductionScene(false, true),
+                    "Point multi-angle baseline should render."
+                );
+                REQUIRE(
+                    checkPixel(
+                        sceneCenterX,
+                        sceneCenterY,
+                        expectedPixel,
+                        18U,
+                        "Point multi-angle unshadowed receiver at " +
+                            std::string(angleCase.label)
+                    ),
+                    "Point multi-angle baseline brightness should match its normal."
+                );
+
+                REQUIRE_OPERATION(
+                    clearPointShadowFaceAtDepth(
+                        face,
+                        receiverDepth - belowBiasOffset
+                    ),
+                    "Point multi-angle below-bias depth should initialize."
+                );
+                REQUIRE_OPERATION(
+                    renderProductionScene(false, true),
+                    "Point multi-angle below-bias receiver should render."
+                );
+                REQUIRE(
+                    checkPixel(
+                        sceneCenterX,
+                        sceneCenterY,
+                        expectedPixel,
+                        18U,
+                        "Point receiver below bias at " +
+                            std::string(angleCase.label)
+                    ),
+                    "Point bias should preserve receivers below its threshold."
+                );
+
+                REQUIRE_OPERATION(
+                    clearPointShadowFaceAtDepth(
+                        face,
+                        receiverDepth - aboveBiasOffset
+                    ),
+                    "Point multi-angle above-bias depth should initialize."
+                );
+                REQUIRE_OPERATION(
+                    renderProductionScene(false, true),
+                    "Point multi-angle above-bias receiver should render."
+                );
+                REQUIRE(
+                    checkPixel(
+                        sceneCenterX,
+                        sceneCenterY,
+                        {0U, 0U, 0U, 255U},
+                        5U,
+                        "Point receiver above bias at " +
+                            std::string(angleCase.label)
+                    ),
+                    "Point bias should preserve shadows above its threshold."
+                );
+
+                std::cout
+                    << "[PASS] Point-shadow bias threshold at "
+                    << angleCase.label << ".\n";
+            }
+
+            REQUIRE_OPERATION(
+                updateSlopedReceiverAngle(baselineSlopedAngleRadians),
+                "Point receiver should return to the 60-degree baseline."
+            );
         }
 
         // Measure self-shadowing from matching sloped geometry rendered
@@ -3143,6 +3435,192 @@ int main()
 
     std::cout
         << "[PASS] Spotlight angle-dependent bias protects sloped receivers.\n";
+
+    // Extend spotlight bias coverage across four receiver angles.
+    constexpr float multiAngleMinimumSpotlightBias = 0.00025F;
+
+    const float multiAngleSpotlightNdcY =
+        (2.0F * (static_cast<float>(sceneCenterY) + 0.5F) /
+            static_cast<float>(TargetHeight)) - 1.0F;
+
+    for (const SlopedBiasAngleCase& angleCase : slopedBiasAngleCases)
+    {
+        REQUIRE_OPERATION(
+            updateSlopedReceiverAngle(angleCase.radians),
+            "Spotlight multi-angle geometry should update."
+        );
+
+        const float slope = std::tan(angleCase.radians);
+        const Katz::Math::Vector3 receiverPosition{
+            sceneCenterNdcX,
+            multiAngleSpotlightNdcY,
+            0.5F + slope * sceneCenterNdcX
+        };
+
+        const Katz::Math::Vector4 receiverClip =
+            spotlightCamera->GetViewProjectionMatrix().Transform({
+                receiverPosition.x,
+                receiverPosition.y,
+                receiverPosition.z,
+                1.0F
+            });
+
+        REQUIRE(
+            std::isfinite(receiverClip.w) &&
+                receiverClip.w > 0.0001F,
+            "Spotlight multi-angle receiver should be in front of its camera."
+        );
+
+        const float receiverDepth =
+            receiverClip.z / receiverClip.w;
+
+        REQUIRE(
+            std::isfinite(receiverDepth) &&
+                receiverDepth > 0.0F &&
+                receiverDepth < 1.0F,
+            "Spotlight multi-angle receiver depth should be inside the clip range."
+        );
+
+        const Katz::Math::Vector3 receiverNormal{
+            -std::sin(angleCase.radians),
+            0.0F,
+            std::cos(angleCase.radians)
+        };
+
+        Katz::Math::Vector3 directionToLight{};
+        REQUIRE(
+            Katz::Math::TryNormalize(
+                spotlightPosition - receiverPosition,
+                directionToLight
+            ),
+            "Spotlight multi-angle light direction should be normalizable."
+        );
+
+        const float normalLightDot =
+            Katz::Math::Dot(receiverNormal, directionToLight);
+
+        REQUIRE(
+            normalLightDot > 0.0F && normalLightDot < 1.0F,
+            "Spotlight multi-angle receiver should face its light."
+        );
+
+        const float coneCosine = Katz::Math::Dot(
+            spotlightDirection,
+            directionToLight * -1.0F
+        );
+        const float innerConeCosine = std::cos(spotlightInnerAngle);
+        const float receiverDistance =
+            Katz::Math::Length(spotlightPosition - receiverPosition);
+
+        REQUIRE(
+            coneCosine > innerConeCosine,
+            "Spotlight multi-angle receiver should remain inside the inner cone."
+        );
+        REQUIRE(
+            receiverDistance < spotlightRange * 0.80F,
+            "Spotlight multi-angle receiver should remain outside the range-fade region."
+        );
+
+        const float biasCandidate =
+            0.0012F * (1.0F - normalLightDot);
+        const float expectedBias =
+            biasCandidate > multiAngleMinimumSpotlightBias
+                ? biasCandidate
+                : multiAngleMinimumSpotlightBias;
+
+        const float belowBiasOffset = expectedBias * 0.75F;
+        const float aboveBiasOffset = expectedBias * 1.25F;
+
+        REQUIRE(
+            std::isfinite(expectedBias) &&
+                receiverDepth > aboveBiasOffset,
+            "Spotlight multi-angle bias offsets should be valid."
+        );
+
+        const unsigned int expectedBrightness =
+            static_cast<unsigned int>(
+                normalLightDot * 255.0F + 0.5F
+            );
+        const std::array<unsigned int, 4U> expectedPixel{
+            expectedBrightness,
+            expectedBrightness,
+            expectedBrightness,
+            255U
+        };
+
+        REQUIRE_OPERATION(
+            clearSpotlightShadowAtDepth(1.0F),
+            "Spotlight multi-angle baseline depth should initialize."
+        );
+        REQUIRE_OPERATION(
+            renderProductionScene(false, true),
+            "Spotlight multi-angle baseline should render."
+        );
+        REQUIRE(
+            checkPixel(
+                sceneCenterX,
+                sceneCenterY,
+                expectedPixel,
+                18U,
+                "Spotlight multi-angle unshadowed receiver at " +
+                    std::string(angleCase.label)
+            ),
+            "Spotlight multi-angle baseline brightness should match its normal."
+        );
+
+        REQUIRE_OPERATION(
+            clearSpotlightShadowAtDepth(
+                receiverDepth - belowBiasOffset
+            ),
+            "Spotlight multi-angle below-bias depth should initialize."
+        );
+        REQUIRE_OPERATION(
+            renderProductionScene(false, true),
+            "Spotlight multi-angle below-bias receiver should render."
+        );
+        REQUIRE(
+            checkPixel(
+                sceneCenterX,
+                sceneCenterY,
+                expectedPixel,
+                18U,
+                "Spotlight receiver below bias at " +
+                    std::string(angleCase.label)
+            ),
+            "Spotlight bias should preserve receivers below its threshold."
+        );
+
+        REQUIRE_OPERATION(
+            clearSpotlightShadowAtDepth(
+                receiverDepth - aboveBiasOffset
+            ),
+            "Spotlight multi-angle above-bias depth should initialize."
+        );
+        REQUIRE_OPERATION(
+            renderProductionScene(false, true),
+            "Spotlight multi-angle above-bias receiver should render."
+        );
+        REQUIRE(
+            checkPixel(
+                sceneCenterX,
+                sceneCenterY,
+                {0U, 0U, 0U, 255U},
+                5U,
+                "Spotlight receiver above bias at " +
+                    std::string(angleCase.label)
+            ),
+            "Spotlight bias should preserve shadows above its threshold."
+        );
+
+        std::cout
+            << "[PASS] Spotlight bias threshold at "
+            << angleCase.label << ".\n";
+    }
+
+    REQUIRE_OPERATION(
+        updateSlopedReceiverAngle(baselineSlopedAngleRadians),
+        "Spotlight receiver should return to the 60-degree baseline."
+    );
 
     // A small real caster sits halfway between the light and receiver.
     // Reducing its scale leaves a nearby receiver pixel outside its shadow.
