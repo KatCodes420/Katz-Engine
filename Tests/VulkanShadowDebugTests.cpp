@@ -2088,6 +2088,175 @@ int main()
                 << "without erasing larger shadows.\n";
         }
 
+        // Verify angle-dependent point-shadow bias on the sloped receiver.
+        if (face == 5U)
+        {
+            constexpr float minimumPointBias = 0.00025F;
+            constexpr float slopedPointDepthOffset = 0.0004F;
+            constexpr float excessivePointDepthOffset = 0.0007F;
+
+            const float sceneCenterNdcY =
+                (2.0F * (static_cast<float>(sceneCenterY) + 0.5F) /
+                    static_cast<float>(TargetHeight)) - 1.0F;
+
+            const Katz::Math::Vector3 slopedPointReceiverPosition{
+                sceneCenterNdcX,
+                sceneCenterNdcY,
+                0.5F + slopedDepthGradient * sceneCenterNdcX
+            };
+
+            const Katz::Math::Vector4 slopedPointReceiverClip =
+                pointShadowCameras[face]->GetViewProjectionMatrix().Transform({
+                    slopedPointReceiverPosition.x,
+                    slopedPointReceiverPosition.y,
+                    slopedPointReceiverPosition.z,
+                    1.0F
+                });
+
+            REQUIRE(
+                std::isfinite(slopedPointReceiverClip.w) &&
+                    slopedPointReceiverClip.w > 0.0001F,
+                "Sloped point-shadow receiver should be in front of the camera."
+            );
+
+            const float slopedPointReceiverDepth =
+                slopedPointReceiverClip.z / slopedPointReceiverClip.w;
+
+            REQUIRE(
+                std::isfinite(slopedPointReceiverDepth) &&
+                    slopedPointReceiverDepth > 0.0F &&
+                    slopedPointReceiverDepth < 1.0F,
+                "Sloped point-shadow receiver depth should be inside the clip range."
+            );
+
+            const Katz::Math::Vector3 slopedReceiverNormal{
+                -0.8660254F, 0.0F, 0.5F
+            };
+
+            Katz::Math::Vector3 pointDirectionToLight{};
+            REQUIRE(
+                Katz::Math::TryNormalize(
+                    activePointLightPosition - slopedPointReceiverPosition,
+                    pointDirectionToLight
+                ),
+                "Sloped point-light direction should be normalizable."
+            );
+
+            const float pointNormalLightDot =
+                Katz::Math::Dot(
+                    slopedReceiverNormal,
+                    pointDirectionToLight
+                );
+
+            REQUIRE(
+                pointNormalLightDot > 0.0F &&
+                    pointNormalLightDot < 1.0F,
+                "Sloped receiver should have a positive, non-maximum light-facing dot product."
+            );
+
+            const float pointBiasCandidate =
+                0.0012F * (1.0F - pointNormalLightDot);
+            const float expectedSlopedPointBias =
+                pointBiasCandidate > minimumPointBias
+                    ? pointBiasCandidate
+                    : minimumPointBias;
+
+            REQUIRE(
+                minimumPointBias < slopedPointDepthOffset &&
+                    slopedPointDepthOffset < expectedSlopedPointBias &&
+                    expectedSlopedPointBias < excessivePointDepthOffset,
+                "Point-shadow depth offsets should bracket the angle-dependent bias."
+            );
+
+            const unsigned int expectedSlopedPointBrightness =
+                static_cast<unsigned int>(
+                    pointNormalLightDot * 255.0F + 0.5F
+                );
+
+            const std::array<unsigned int, 4U> expectedSlopedPointPixel{
+                expectedSlopedPointBrightness,
+                expectedSlopedPointBrightness,
+                expectedSlopedPointBrightness,
+                255U
+            };
+
+            REQUIRE_OPERATION(
+                clearPointShadowFaceAtDepth(face, 1.0F),
+                "Sloped point-shadow baseline depth map should initialize."
+            );
+
+            REQUIRE_OPERATION(
+                renderProductionScene(false, true),
+                "Sloped point-shadow baseline should render."
+            );
+
+            REQUIRE(
+                checkPixel(
+                    sceneCenterX,
+                    sceneCenterY,
+                    expectedSlopedPointPixel,
+                    18U,
+                    "Unshadowed sloped point-light receiver"
+                ),
+                "Sloped point receiver should produce its expected diffuse brightness."
+            );
+
+            // The offset exceeds the minimum bias but remains below
+            // the slope-adjusted bias, so the receiver should stay lit.
+            REQUIRE_OPERATION(
+                clearPointShadowFaceAtDepth(
+                    face,
+                    slopedPointReceiverDepth - slopedPointDepthOffset
+                ),
+                "Sloped point-shadow bias-threshold fixture should initialize."
+            );
+
+            REQUIRE_OPERATION(
+                renderProductionScene(false, true),
+                "Sloped point receiver should render with the bias-threshold map."
+            );
+
+            REQUIRE(
+                checkPixel(
+                    sceneCenterX,
+                    sceneCenterY,
+                    expectedSlopedPointPixel,
+                    18U,
+                    "Angle-dependent point bias on sloped receiver"
+                ),
+                "Angle-dependent point bias should keep the sloped receiver illuminated."
+            );
+
+            // A discrepancy larger than the angle-dependent bias
+            // must still produce a shadow.
+            REQUIRE_OPERATION(
+                clearPointShadowFaceAtDepth(
+                    face,
+                    slopedPointReceiverDepth - excessivePointDepthOffset
+                ),
+                "Large sloped point-shadow depth-offset fixture should initialize."
+            );
+
+            REQUIRE_OPERATION(
+                renderProductionScene(false, true),
+                "Sloped point receiver should render with the larger depth offset."
+            );
+
+            REQUIRE(
+                checkPixel(
+                    sceneCenterX,
+                    sceneCenterY,
+                    {0U, 0U, 0U, 255U},
+                    5U,
+                    "Sloped point receiver beyond angle-dependent bias"
+                ),
+                "A depth discrepancy larger than the point angle-dependent bias should remain shadowed."
+            );
+
+            std::cout
+                << "[PASS] Point-shadow angle-dependent bias protects sloped receivers.\n";
+        }
+
         // A caster on the selected face must shadow the receiver.
         REQUIRE_OPERATION(
             renderPointShadowCasterFace(face),
