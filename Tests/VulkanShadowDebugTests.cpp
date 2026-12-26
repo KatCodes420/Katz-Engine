@@ -1387,9 +1387,10 @@ int main()
         return device.EndFrame(error);
     };
 
-    // Point-shadow fixtures use identity light matrices for deterministic
-    // receiver UVs and depth while exercising the production face selection.
-    const auto clearPointShadowFace = [&](std::size_t face) -> bool
+    // Point-shadow fixtures use production-style perspective light matrices
+    // and real receiver projections while exercising all six faces.
+    const auto clearPointShadowFaceAtDepth =
+        [&](std::size_t face, float depth) -> bool
     {
         if (face >= 6U || !device.BeginFrame(error))
         {
@@ -1401,7 +1402,7 @@ int main()
             device.SetViewport(mapViewport, error) &&
             device.SetScissor(mapScissor, error) &&
             device.ClearColor({0.0F, 0.0F, 0.0F, 1.0F}, error) &&
-            device.ClearDepth(1.0F, error);
+            device.ClearDepth(depth, error);
 
         if (!clearOk)
         {
@@ -1411,6 +1412,11 @@ int main()
         }
 
         return device.EndFrame(error);
+    };
+
+    const auto clearPointShadowFace = [&](std::size_t face) -> bool
+    {
+        return clearPointShadowFaceAtDepth(face, 1.0F);
     };
 
     const auto clearAllPointShadowFaces = [&]() -> bool
@@ -1872,6 +1878,89 @@ int main()
             clearPointShadowFace(otherFace),
             "The non-selected point-shadow face should reset to lit."
         );
+
+        // The -Z face places the point light directly above the receiver.
+        // Its +Z normal faces the light, so the shader uses its minimum
+        // point-shadow bias of 0.00025. Derive depth from the actual camera.
+        if (face == 5U)
+        {
+            REQUIRE(
+                pointShadowCameras[face].has_value(),
+                "The selected point-shadow camera should exist."
+            );
+
+            const Katz::Math::Vector4 receiverClip =
+                pointShadowCameras[face]->GetViewProjectionMatrix().Transform({
+                    0.0F, 0.0F, 0.5F, 1.0F
+                });
+
+            REQUIRE(
+                std::isfinite(receiverClip.w) && receiverClip.w > 0.0001F,
+                "The point-shadow receiver should be in front of the camera."
+            );
+
+            const float receiverDepth =
+                receiverClip.z / receiverClip.w;
+
+            REQUIRE(
+                std::isfinite(receiverDepth) &&
+                    receiverDepth > 0.0F &&
+                    receiverDepth < 1.0F,
+                "The point-shadow receiver depth should be inside the clip range."
+            );
+
+            REQUIRE_OPERATION(
+                clearPointShadowFaceAtDepth(
+                    face,
+                    receiverDepth - 0.0001F
+                ),
+                "Small point-shadow depth-offset fixture should initialize."
+            );
+
+            REQUIRE_OPERATION(
+                renderProductionScene(useNegativeZNormal),
+                "Scene should render the small point-shadow depth offset."
+            );
+
+            REQUIRE(
+                checkPixel(
+                    sceneCenterX,
+                    sceneCenterY,
+                    {255U, 255U, 255U, 255U},
+                    5U,
+                    "Point-shadow acne suppression at depth offset 0.0001"
+                ),
+                "A point-shadow depth discrepancy smaller than the bias should remain lit."
+            );
+
+            REQUIRE_OPERATION(
+                clearPointShadowFaceAtDepth(
+                    face,
+                    receiverDepth - 0.0005F
+                ),
+                "Large point-shadow depth-offset fixture should initialize."
+            );
+
+            REQUIRE_OPERATION(
+                renderProductionScene(useNegativeZNormal),
+                "Scene should render the large point-shadow depth offset."
+            );
+
+            REQUIRE(
+                checkPixel(
+                    sceneCenterX,
+                    sceneCenterY,
+                    {0U, 0U, 0U, 255U},
+                    5U,
+                    "Point-shadow retention at depth offset 0.0005"
+                ),
+                "A point-shadow depth discrepancy larger than the bias should remain shadowed."
+            );
+
+            std::cout
+                << "[PASS] Point-shadow bias suppresses small depth errors "
+                << "without erasing larger shadows.\n";
+        }
 
         // A caster on the selected face must shadow the receiver.
         REQUIRE_OPERATION(
