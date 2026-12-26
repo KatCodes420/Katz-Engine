@@ -356,9 +356,10 @@ int main()
     };
 
     std::array<TextureHandle, ShadowMapCount> depthTextures{};
+    std::array<TextureHandle, ShadowMapCount> colorTextures{};
     std::array<RenderTargetHandle, ShadowMapCount> depthTargets{};
 
-    constexpr std::uint32_t mapExtent = 64U;
+    std::uint32_t mapExtent = 64U;
 
     for (std::size_t index = 0U; index < ShadowMapCount; ++index)
     {
@@ -382,6 +383,7 @@ int main()
             device.CreateTexture(colorDesc);
 
         REQUIRE_CREATED(color, "Shadow dummy color texture should be created.");
+        colorTextures[index] = color.handle;
 
         RenderTargetDesc targetDesc{};
         targetDesc.colorAttachment = color.handle;
@@ -395,14 +397,14 @@ int main()
         depthTargets[index] = target.handle;
     }
 
-    const RenderViewport mapViewport{
+    RenderViewport mapViewport{
         0.0F, 0.0F,
         static_cast<float>(mapExtent),
         static_cast<float>(mapExtent),
         0.0F, 1.0F
     };
 
-    const ScissorRect mapScissor{
+    ScissorRect mapScissor{
         0, 0, mapExtent, mapExtent
     };
 
@@ -534,6 +536,133 @@ int main()
             depthTextures[index],
             error
         );
+    };
+
+    // Replace one shadow map while keeping its texture, render target,
+    // descriptor binding, viewport, and scissor dimensions synchronized.
+    const auto replaceShadowMap =
+        [&](std::size_t index,
+            std::uint32_t descriptorBinding,
+            std::uint32_t extent) -> bool
+    {
+        if (index >= ShadowMapCount || extent == 0U)
+        {
+            error = "Invalid shadow-map replacement index or extent.";
+            return false;
+        }
+
+        TextureDesc depthDesc{};
+        depthDesc.width = extent;
+        depthDesc.height = extent;
+        depthDesc.format = TextureFormat::Depth32_Float;
+
+        const TextureCreateResult newDepth =
+            device.CreateTexture(depthDesc);
+
+        if (!newDepth.Succeeded())
+        {
+            error = newDepth.error.empty()
+                ? "Failed to create replacement shadow depth texture."
+                : newDepth.error;
+            return false;
+        }
+
+        TextureDesc colorDesc{};
+        colorDesc.width = extent;
+        colorDesc.height = extent;
+        colorDesc.format = TextureFormat::RGBA8_UNorm;
+
+        const TextureCreateResult newColor =
+            device.CreateTexture(colorDesc);
+
+        if (!newColor.Succeeded())
+        {
+            std::string cleanupError;
+            device.DestroyTexture(newDepth.handle, cleanupError);
+            error = newColor.error.empty()
+                ? "Failed to create replacement shadow color texture."
+                : newColor.error;
+            return false;
+        }
+
+        RenderTargetDesc targetDesc{};
+        targetDesc.colorAttachment = newColor.handle;
+        targetDesc.depthAttachment = newDepth.handle;
+        targetDesc.sampledDepthAttachment = true;
+
+        const RenderTargetCreateResult newTarget =
+            device.CreateRenderTarget(targetDesc);
+
+        if (!newTarget.Succeeded())
+        {
+            std::string cleanupError;
+            device.DestroyTexture(newColor.handle, cleanupError);
+            device.DestroyTexture(newDepth.handle, cleanupError);
+            error = newTarget.error.empty()
+                ? "Failed to create replacement shadow render target."
+                : newTarget.error;
+            return false;
+        }
+
+        if (!device.WriteDescriptorTexture(
+                shadowSet.handle,
+                descriptorBinding,
+                0U,
+                newDepth.handle,
+                error
+            ))
+        {
+            std::string cleanupError;
+            device.DestroyRenderTarget(newTarget.handle, cleanupError);
+            device.DestroyTexture(newColor.handle, cleanupError);
+            device.DestroyTexture(newDepth.handle, cleanupError);
+            return false;
+        }
+
+        if (!device.DestroyRenderTarget(depthTargets[index], error))
+        {
+            std::string restoreError;
+            device.WriteDescriptorTexture(
+                shadowSet.handle,
+                descriptorBinding,
+                0U,
+                depthTextures[index],
+                restoreError
+            );
+
+            std::string cleanupError;
+            device.DestroyRenderTarget(newTarget.handle, cleanupError);
+            device.DestroyTexture(newColor.handle, cleanupError);
+            device.DestroyTexture(newDepth.handle, cleanupError);
+            return false;
+        }
+
+        std::string cleanupError;
+        const bool oldDepthDestroyed =
+            device.DestroyTexture(depthTextures[index], cleanupError);
+        const bool oldColorDestroyed =
+            device.DestroyTexture(colorTextures[index], cleanupError);
+
+        depthTextures[index] = newDepth.handle;
+        colorTextures[index] = newColor.handle;
+        depthTargets[index] = newTarget.handle;
+
+        mapExtent = extent;
+        mapViewport = {
+            0.0F, 0.0F,
+            static_cast<float>(extent),
+            static_cast<float>(extent),
+            0.0F, 1.0F
+        };
+        mapScissor = {0, 0, extent, extent};
+
+        if (!oldDepthDestroyed || !oldColorDestroyed)
+        {
+            error = "Failed to release the previous shadow-map attachments.";
+            return false;
+        }
+
+        return true;
     };
 
     REQUIRE_OPERATION(writeMap(0U, 6U), "Cascade zero texture should bind.");
@@ -3871,6 +4000,484 @@ int main()
 
     std::cout
         << "[PASS] Spotlight caster, lit receiver, and cone cutoff pixels match expectations.\n";
+
+
+    // Exercise the production shadow pipelines with real depth textures at
+    // increasing resolutions. Preserve the original 64x64 debug-map fixtures.
+    constexpr std::array<std::uint32_t, 3U> shadowMapResolutions{
+        512U, 1024U, 2048U
+    };
+
+    const std::uint32_t maximumShadowMapResolution =
+        device.GetMaximumShadowMapResolution();
+
+    std::cout
+        << "[INFO] Vulkan maximum shadow-map resolution: "
+        << maximumShadowMapResolution
+        << static_cast<char>(10);
+
+    for (const std::uint32_t resolution : shadowMapResolutions)
+    {
+        if (resolution > maximumShadowMapResolution)
+        {
+            std::cout
+                << "[SKIP] " << resolution << "x" << resolution
+                << " exceeds the Vulkan device limit."
+                << static_cast<char>(10);
+            continue;
+        }
+
+        REQUIRE_OPERATION(
+            replaceShadowMap(6U, 0U, resolution),
+            "Directional shadow map should resize for the resolution test."
+        );
+        // All six point faces must share one resolution because the
+        // production shader derives their shared PCF texel size from +X.
+        for (std::size_t pointFace = 0U; pointFace < 6U; ++pointFace)
+        {
+            REQUIRE_OPERATION(
+                replaceShadowMap(
+                    pointFace,
+                    static_cast<std::uint32_t>(pointFace + 1U),
+                    resolution
+                ),
+                "Every point shadow face should resize consistently."
+            );
+        }
+        REQUIRE_OPERATION(
+            replaceShadowMap(9U, 8U, resolution),
+            "Spotlight shadow map should resize for the resolution test."
+        );
+        REQUIRE_OPERATION(
+            updateSlopedReceiverAngle(baselineSlopedAngleRadians),
+            "Resolution test should use matching 60-degree geometry."
+        );
+
+        std::cout
+            << "[INFO] Testing production shadow maps at "
+            << resolution << "x" << resolution
+            << static_cast<char>(10);
+
+        // Render every replacement map before sampling any of them.
+        // The scene shader references all shadow descriptors, so all three
+        // replacement depth images must reach read-only layout first.
+
+        // Directional-only lighting and caster.
+        sceneLightingData.lighting.lightDirection = {
+            0.0F, 0.0F, 1.0F, 0.0F
+        };
+        sceneLightingData.lighting.lightColorIntensity = {
+            1.0F, 1.0F, 1.0F, 1.0F
+        };
+        sceneLightingData.lighting.surfaceResponse = {
+            0.0F, 1.0F, 0.0F, 0.0F
+        };
+
+        REQUIRE_OPERATION(
+            device.WriteBuffer(
+                uniformBuffer.handle,
+                0U,
+                std::as_bytes(std::span{&sceneLightingData, 1U}),
+                error
+            ) &&
+            device.WriteBuffer(
+                sceneShadowBuffer.handle,
+                0U,
+                std::as_bytes(std::span{&sceneShadowData, 1U}),
+                error
+            ),
+            "Directional resolution-test uniforms should upload."
+        );
+
+        REQUIRE_OPERATION(
+            renderSlopedShadowCaster(),
+            "Directional caster should render at the selected resolution."
+        );
+
+        // Clear the five unused point faces so their replacement depth
+        // images also transition into read-only layout before scene sampling.
+        for (std::size_t pointFace = 0U; pointFace < 5U; ++pointFace)
+        {
+            REQUIRE_OPERATION(
+                clearPointShadowFaceAtDepth(pointFace, 1.0F),
+                "Unused point shadow faces should be initialized at this resolution."
+            );
+        }
+
+        // Render the actual caster into the production -Z face.
+        REQUIRE_OPERATION(
+            configurePointLightForFace(5U),
+            "Point-light resolution-test uniforms should upload."
+        );
+        REQUIRE_OPERATION(
+            renderSlopedPointShadowCasterFace(5U),
+            "Point -Z caster should render at the selected resolution."
+        );
+
+        // Spotlight caster. The caster pass itself uses the spotlight camera.
+        sceneLightingData.lighting.lightColorIntensity = {
+            0.0F, 0.0F, 0.0F, 0.0F
+        };
+        sceneLightingData.lighting.surfaceResponse = {
+            0.0F, 1.0F, 0.0F, 1.0F
+        };
+
+        REQUIRE_OPERATION(
+            device.WriteBuffer(
+                uniformBuffer.handle,
+                0U,
+                std::as_bytes(std::span{&sceneLightingData, 1U}),
+                error
+            ) &&
+            device.WriteBuffer(
+                sceneShadowBuffer.handle,
+                0U,
+                std::as_bytes(std::span{&sceneShadowData, 1U}),
+                error
+            ),
+            "Spotlight resolution-test uniforms should upload."
+        );
+
+        REQUIRE_OPERATION(
+            renderSlopedSpotlightShadowCaster(),
+            "Spotlight caster should render at the selected resolution."
+        );
+
+        // All three replacement depth maps have now completed their render
+        // passes and are in DEPTH_STENCIL_READ_ONLY_OPTIMAL. Measure receivers.
+
+        // Directional-only receiver.
+        sceneLightingData.lighting.lightDirection = {
+            0.0F, 0.0F, 1.0F, 0.0F
+        };
+        sceneLightingData.lighting.lightColorIntensity = {
+            1.0F, 1.0F, 1.0F, 1.0F
+        };
+        sceneLightingData.lighting.surfaceResponse = {
+            0.0F, 1.0F, 0.0F, 0.0F
+        };
+
+        REQUIRE_OPERATION(
+            device.WriteBuffer(
+                uniformBuffer.handle,
+                0U,
+                std::as_bytes(std::span{&sceneLightingData, 1U}),
+                error
+            ) &&
+            device.WriteBuffer(
+                sceneShadowBuffer.handle,
+                0U,
+                std::as_bytes(std::span{&sceneShadowData, 1U}),
+                error
+            ),
+            "Directional receiver uniforms should upload."
+        );
+
+        REQUIRE_OPERATION(
+            renderProductionScene(false, true),
+            "Directional receiver should render at the selected resolution."
+        );
+
+        const SlopedSelfShadowProfile directionalResolutionProfile =
+            measureSlopedSelfShadowProfile("Directional resolution");
+        static_cast<void>(directionalResolutionProfile);
+
+        // Point-light-only receiver. Reapply point-light uniforms after the
+        // spotlight setup above.
+        REQUIRE_OPERATION(
+            configurePointLightForFace(5U),
+            "Point-light receiver uniforms should upload."
+        );
+
+        REQUIRE_OPERATION(
+            renderProductionScene(false, true),
+            "Point -Z receiver should render at the selected resolution."
+        );
+
+        const SlopedSelfShadowProfile pointResolutionProfile =
+            measureSlopedSelfShadowProfile("Point-light resolution");
+        static_cast<void>(pointResolutionProfile);
+
+        // Spotlight-only receiver.
+        sceneLightingData.lighting.lightColorIntensity = {
+            0.0F, 0.0F, 0.0F, 0.0F
+        };
+        sceneLightingData.lighting.surfaceResponse = {
+            0.0F, 1.0F, 0.0F, 1.0F
+        };
+
+        REQUIRE_OPERATION(
+            device.WriteBuffer(
+                uniformBuffer.handle,
+                0U,
+                std::as_bytes(std::span{&sceneLightingData, 1U}),
+                error
+            ) &&
+            device.WriteBuffer(
+                sceneShadowBuffer.handle,
+                0U,
+                std::as_bytes(std::span{&sceneShadowData, 1U}),
+                error
+            ),
+            "Spotlight receiver uniforms should upload."
+        );
+
+        REQUIRE_OPERATION(
+            renderProductionScene(false, true),
+            "Spotlight receiver should render at the selected resolution."
+        );
+
+        const SlopedSelfShadowProfile spotlightResolutionProfile =
+            measureSlopedSelfShadowProfile("Spotlight resolution");
+        static_cast<void>(spotlightResolutionProfile);
+
+        // Verify bias thresholds independently of the sloped PCF profiles.
+        // The flat receiver is at world depth 0.5 with a +Z normal. A
+        // 0.0001 discrepancy must remain lit; 0.0005 must remain shadowed.
+
+        constexpr float resolutionBelowBiasOffset = 0.0001F;
+        constexpr float resolutionAboveBiasOffset = 0.0005F;
+
+        // Directional: identity light projection gives receiver depth 0.5
+        // and the +Z receiver normal selects the 0.0002 minimum bias.
+        sceneLightingData.lighting.lightDirection = {
+            0.0F, 0.0F, 1.0F, 0.0F
+        };
+        sceneLightingData.lighting.lightColorIntensity = {
+            1.0F, 1.0F, 1.0F, 1.0F
+        };
+        sceneLightingData.lighting.surfaceResponse = {
+            0.0F, 1.0F, 0.0F, 0.0F
+        };
+
+        REQUIRE_OPERATION(
+            device.WriteBuffer(
+                uniformBuffer.handle,
+                0U,
+                std::as_bytes(std::span{&sceneLightingData, 1U}),
+                error
+            ) &&
+            device.WriteBuffer(
+                sceneShadowBuffer.handle,
+                0U,
+                std::as_bytes(std::span{&sceneShadowData, 1U}),
+                error
+            ),
+            "Directional resolution-bias uniforms should upload."
+        );
+
+        REQUIRE_OPERATION(
+            clearCascadeZero(0.5F - resolutionBelowBiasOffset),
+            "Directional below-bias resolution fixture should initialize."
+        );
+        REQUIRE_OPERATION(
+            renderProductionScene(),
+            "Directional below-bias resolution receiver should render."
+        );
+        REQUIRE(
+            checkPixel(
+                sceneCenterX,
+                sceneCenterY,
+                {255U, 255U, 255U, 255U},
+                5U,
+                "Directional below-bias resolution " +
+                    std::to_string(resolution)
+            ),
+            "Directional bias should preserve the receiver at every tested resolution."
+        );
+
+        REQUIRE_OPERATION(
+            clearCascadeZero(0.5F - resolutionAboveBiasOffset),
+            "Directional above-bias resolution fixture should initialize."
+        );
+        REQUIRE_OPERATION(
+            renderProductionScene(),
+            "Directional above-bias resolution receiver should render."
+        );
+        REQUIRE(
+            checkPixel(
+                sceneCenterX,
+                sceneCenterY,
+                {0U, 0U, 0U, 255U},
+                5U,
+                "Directional above-bias resolution " +
+                    std::to_string(resolution)
+            ),
+            "Directional bias should retain real shadows at every tested resolution."
+        );
+
+        // Point: derive receiver depth from the production -Z face camera.
+        REQUIRE_OPERATION(
+            configurePointLightForFace(5U),
+            "Point-light resolution-bias uniforms should upload."
+        );
+        REQUIRE(
+            pointShadowCameras[5U].has_value(),
+            "Point -Z resolution-bias camera should exist."
+        );
+
+        const Katz::Math::Vector4 pointResolutionReceiverClip =
+            pointShadowCameras[5U]->GetViewProjectionMatrix().Transform({
+                0.0F, 0.0F, 0.5F, 1.0F
+            });
+
+        REQUIRE(
+            std::isfinite(pointResolutionReceiverClip.w) &&
+                pointResolutionReceiverClip.w > 0.0001F,
+            "Point resolution-bias receiver should be in front of its camera."
+        );
+
+        const float pointResolutionReceiverDepth =
+            pointResolutionReceiverClip.z / pointResolutionReceiverClip.w;
+
+        REQUIRE(
+            std::isfinite(pointResolutionReceiverDepth) &&
+                pointResolutionReceiverDepth > 0.0F &&
+                pointResolutionReceiverDepth < 1.0F,
+            "Point resolution-bias receiver depth should be inside the clip range."
+        );
+
+        REQUIRE_OPERATION(
+            clearPointShadowFaceAtDepth(
+                5U,
+                pointResolutionReceiverDepth - resolutionBelowBiasOffset
+            ),
+            "Point below-bias resolution fixture should initialize."
+        );
+        REQUIRE_OPERATION(
+            renderProductionScene(),
+            "Point below-bias resolution receiver should render."
+        );
+        REQUIRE(
+            checkPixel(
+                sceneCenterX,
+                sceneCenterY,
+                {255U, 255U, 255U, 255U},
+                5U,
+                "Point below-bias resolution " +
+                    std::to_string(resolution)
+            ),
+            "Point bias should preserve the receiver at every tested resolution."
+        );
+
+        REQUIRE_OPERATION(
+            clearPointShadowFaceAtDepth(
+                5U,
+                pointResolutionReceiverDepth - resolutionAboveBiasOffset
+            ),
+            "Point above-bias resolution fixture should initialize."
+        );
+        REQUIRE_OPERATION(
+            renderProductionScene(),
+            "Point above-bias resolution receiver should render."
+        );
+        REQUIRE(
+            checkPixel(
+                sceneCenterX,
+                sceneCenterY,
+                {0U, 0U, 0U, 255U},
+                5U,
+                "Point above-bias resolution " +
+                    std::to_string(resolution)
+            ),
+            "Point bias should retain real shadows at every tested resolution."
+        );
+
+        // Spotlight: derive receiver depth from its production camera.
+        sceneLightingData.lighting.lightColorIntensity = {
+            0.0F, 0.0F, 0.0F, 0.0F
+        };
+        sceneLightingData.lighting.surfaceResponse = {
+            0.0F, 1.0F, 0.0F, 1.0F
+        };
+
+        REQUIRE_OPERATION(
+            device.WriteBuffer(
+                uniformBuffer.handle,
+                0U,
+                std::as_bytes(std::span{&sceneLightingData, 1U}),
+                error
+            ) &&
+            device.WriteBuffer(
+                sceneShadowBuffer.handle,
+                0U,
+                std::as_bytes(std::span{&sceneShadowData, 1U}),
+                error
+            ),
+            "Spotlight resolution-bias uniforms should upload."
+        );
+
+        const Katz::Math::Vector4 spotlightResolutionReceiverClip =
+            spotlightCamera->GetViewProjectionMatrix().Transform({
+                0.0F, 0.0F, 0.5F, 1.0F
+            });
+
+        REQUIRE(
+            std::isfinite(spotlightResolutionReceiverClip.w) &&
+                spotlightResolutionReceiverClip.w > 0.0001F,
+            "Spotlight resolution-bias receiver should be in front of its camera."
+        );
+
+        const float spotlightResolutionReceiverDepth =
+            spotlightResolutionReceiverClip.z /
+                spotlightResolutionReceiverClip.w;
+
+        REQUIRE(
+            std::isfinite(spotlightResolutionReceiverDepth) &&
+                spotlightResolutionReceiverDepth > 0.0F &&
+                spotlightResolutionReceiverDepth < 1.0F,
+            "Spotlight resolution-bias receiver depth should be inside the clip range."
+        );
+
+        REQUIRE_OPERATION(
+            clearSpotlightShadowAtDepth(
+                spotlightResolutionReceiverDepth - resolutionBelowBiasOffset
+            ),
+            "Spotlight below-bias resolution fixture should initialize."
+        );
+        REQUIRE_OPERATION(
+            renderProductionScene(),
+            "Spotlight below-bias resolution receiver should render."
+        );
+        REQUIRE(
+            checkPixel(
+                sceneCenterX,
+                sceneCenterY,
+                {255U, 255U, 255U, 255U},
+                5U,
+                "Spotlight below-bias resolution " +
+                    std::to_string(resolution)
+            ),
+            "Spotlight bias should preserve the receiver at every tested resolution."
+        );
+
+        REQUIRE_OPERATION(
+            clearSpotlightShadowAtDepth(
+                spotlightResolutionReceiverDepth - resolutionAboveBiasOffset
+            ),
+            "Spotlight above-bias resolution fixture should initialize."
+        );
+        REQUIRE_OPERATION(
+            renderProductionScene(),
+            "Spotlight above-bias resolution receiver should render."
+        );
+        REQUIRE(
+            checkPixel(
+                sceneCenterX,
+                sceneCenterY,
+                {0U, 0U, 0U, 255U},
+                5U,
+                "Spotlight above-bias resolution " +
+                    std::to_string(resolution)
+            ),
+            "Spotlight bias should retain real shadows at every tested resolution."
+        );
+
+        std::cout
+            << "[PASS] Directional, point, and spotlight bias thresholds at "
+            << resolution << "x" << resolution
+            << static_cast<char>(10);
+    }
 
     std::cout << "Katz.Render.VulkanShadowDebug: PASS\n";
 
