@@ -838,6 +838,28 @@ int main()
         "Production scene vertex buffer should be created."
     );
 
+    // The +Z point-shadow face test needs a receiver facing -Z.
+    std::array<SceneVertex, 3U> negativeNormalSceneVertices = sceneVertices;
+    for (SceneVertex& vertex : negativeNormalSceneVertices)
+    {
+        vertex.nz = -1.0F;
+    }
+
+    BufferDesc negativeNormalSceneVertexBufferDesc{};
+    negativeNormalSceneVertexBufferDesc.sizeBytes =
+        sizeof(negativeNormalSceneVertices);
+    negativeNormalSceneVertexBufferDesc.usage = BufferUsage::Vertex;
+
+    const BufferCreateResult negativeNormalSceneVertexBuffer =
+        device.CreateBuffer(
+            negativeNormalSceneVertexBufferDesc,
+            std::as_bytes(std::span{negativeNormalSceneVertices})
+        );
+    REQUIRE_CREATED(
+        negativeNormalSceneVertexBuffer,
+        "Negative-normal receiver vertex buffer should be created."
+    );
+
     // Match the runtime's depth-only shadow pipeline.
     GraphicsPipelineDesc shadowCasterPipelineDesc{};
     shadowCasterPipelineDesc.vertexShader = shadowVertexShader.handle;
@@ -1269,7 +1291,9 @@ int main()
         return device.EndFrame(error);
     };
 
-    const auto renderProductionScene = [&]() -> bool
+    const auto renderProductionScene = [&](
+        bool useNegativeZNormal = false
+    ) -> bool
     {
         if (!device.BeginFrame(error))
         {
@@ -1287,7 +1311,13 @@ int main()
             device.BindDescriptorSet(2U, lightingSet.handle, error) &&
             device.BindDescriptorSet(3U, sceneShadowSet.handle, error) &&
             device.BindDescriptorSet(4U, shadowSet.handle, error) &&
-            device.BindVertexBuffer(sceneVertexBuffer.handle, 0U, error) &&
+            device.BindVertexBuffer(
+                useNegativeZNormal
+                    ? negativeNormalSceneVertexBuffer.handle
+                    : sceneVertexBuffer.handle,
+                0U,
+                error
+            ) &&
             device.Draw(3U, 1U, 0U, 0U, error);
 
         if (!drawOk)
@@ -1338,6 +1368,133 @@ int main()
         }
 
         return device.EndFrame(error);
+    };
+
+    // Point-shadow fixtures use identity light matrices for deterministic
+    // receiver UVs and depth while exercising the production face selection.
+    const auto clearPointShadowFace = [&](std::size_t face) -> bool
+    {
+        if (face >= 6U || !device.BeginFrame(error))
+        {
+            return false;
+        }
+
+        const bool clearOk =
+            device.BindRenderTarget(depthTargets[face], error) &&
+            device.SetViewport(mapViewport, error) &&
+            device.SetScissor(mapScissor, error) &&
+            device.ClearColor({0.0F, 0.0F, 0.0F, 1.0F}, error) &&
+            device.ClearDepth(1.0F, error);
+
+        if (!clearOk)
+        {
+            std::string abortError;
+            device.AbortFrame(abortError);
+            return false;
+        }
+
+        return device.EndFrame(error);
+    };
+
+    const auto clearAllPointShadowFaces = [&]() -> bool
+    {
+        for (std::size_t face = 0U; face < 6U; ++face)
+        {
+            if (!clearPointShadowFace(face))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    };
+
+    const auto renderPointShadowCasterFace = [&](std::size_t face) -> bool
+    {
+        if (face >= 6U || !device.BeginFrame(error))
+        {
+            return false;
+        }
+
+        const bool drawOk =
+            device.BindRenderTarget(depthTargets[face], error) &&
+            device.SetViewport(mapViewport, error) &&
+            device.SetScissor(mapScissor, error) &&
+            device.ClearColor({0.0F, 0.0F, 0.0F, 1.0F}, error) &&
+            device.ClearDepth(1.0F, error) &&
+            device.BindGraphicsPipeline(shadowCasterPipeline.handle, error) &&
+            device.BindDescriptorSet(0U, sceneCameraSet.handle, error) &&
+            device.BindDescriptorSet(1U, sceneObjectSet.handle, error) &&
+            device.BindVertexBuffer(shadowCasterBuffer.handle, 0U, error) &&
+            device.Draw(6U, 1U, 0U, 0U, error);
+
+        if (!drawOk)
+        {
+            std::string abortError;
+            device.AbortFrame(abortError);
+            return false;
+        }
+
+        return device.EndFrame(error);
+    };
+
+    // Each light position makes the receiver select the corresponding
+    // dominant-axis face in the production point-shadow shader.
+    constexpr std::array<std::array<float, 3U>, 6U> pointLightPositions{{
+        {-1.0F,  0.0F, 1.25F}, // +X
+        { 1.0F,  0.0F, 1.25F}, // -X
+        { 0.0F, -1.0F, 1.25F}, // +Y
+        { 0.0F,  1.0F, 1.25F}, // -Y
+        { 0.0F,  0.0F, -0.5F}, // +Z
+        { 0.0F,  0.0F,  1.5F}  // -Z
+    }};
+
+    const auto configurePointLightForFace = [&](std::size_t face) -> bool
+    {
+        if (face >= pointLightPositions.size())
+        {
+            return false;
+        }
+
+        const auto& position = pointLightPositions[face];
+
+        sceneLightingData.lighting.lightColorIntensity = {
+            0.0F, 0.0F, 0.0F, 0.0F
+        };
+        // Ambient = 0, diffuse = 1, point-light count = 1,
+        // spotlight count = 0.
+        sceneLightingData.lighting.surfaceResponse = {
+            0.0F, 1.0F, 1.0F, 0.0F
+        };
+
+        auto& pointLight = sceneLightingData.lighting.pointLights[0U];
+        pointLight.positionRange = {
+            position[0], position[1], position[2], 10.0F
+        };
+        pointLight.colorIntensity = {
+            1.0F, 1.0F, 1.0F, 1.0F
+        };
+        pointLight.attenuation = {
+            1.0F, 0.0F, 0.0F, 0.0F
+        };
+
+        sceneShadowData.pointLightPositionRange = {
+            position[0], position[1], position[2], 10.0F
+        };
+
+        return
+            device.WriteBuffer(
+                uniformBuffer.handle,
+                0U,
+                std::as_bytes(std::span{&sceneLightingData, 1U}),
+                error
+            ) &&
+            device.WriteBuffer(
+                sceneShadowBuffer.handle,
+                0U,
+                std::as_bytes(std::span{&sceneShadowData, 1U}),
+                error
+            );
     };
 
     constexpr std::uint32_t sceneCenterX = TargetWidth / 2U;
@@ -1430,6 +1587,83 @@ int main()
 
     std::cout
         << "[PASS] Real caster produces a shadow; outside receiver remains lit.\n";
+
+    // End-to-end point-light shadow verification for all six faces.
+    REQUIRE_OPERATION(
+        clearAllPointShadowFaces(),
+        "All six point-shadow faces should start fully lit."
+    );
+
+    for (std::size_t face = 0U; face < 6U; ++face)
+    {
+        REQUIRE_OPERATION(
+            configurePointLightForFace(face),
+            "Point-light uniforms should update for the selected face."
+        );
+
+        const std::size_t otherFace = face ^ std::size_t{1U};
+        const bool useNegativeZNormal = face == 4U;
+
+        // A caster on a different face must not shadow this receiver.
+        REQUIRE_OPERATION(
+            renderPointShadowCasterFace(otherFace),
+            "Caster should render on the non-selected point-shadow face."
+        );
+
+        REQUIRE_OPERATION(
+            renderProductionScene(useNegativeZNormal),
+            "Production scene should render the point-shadow lit case."
+        );
+
+        // Side faces have a 0.6 diffuse term; +/-Z have a 1.0 term.
+        const unsigned int expectedLit = face < 4U ? 153U : 255U;
+
+        REQUIRE(
+            checkPixel(
+                sceneCenterX,
+                sceneCenterY,
+                {expectedLit, expectedLit, expectedLit, 255U},
+                18U,
+                "Point-shadow face isolation, face " + std::to_string(face)
+            ),
+            "A caster on another face must not shadow the selected receiver."
+        );
+
+        REQUIRE_OPERATION(
+            clearPointShadowFace(otherFace),
+            "The non-selected point-shadow face should reset to lit."
+        );
+
+        // A caster on the selected face must shadow the receiver.
+        REQUIRE_OPERATION(
+            renderPointShadowCasterFace(face),
+            "Caster should render on the selected point-shadow face."
+        );
+
+        REQUIRE_OPERATION(
+            renderProductionScene(useNegativeZNormal),
+            "Production scene should render the point-shadowed case."
+        );
+
+        REQUIRE(
+            checkPixel(
+                sceneCenterX,
+                sceneCenterY,
+                {0U, 0U, 0U, 255U},
+                5U,
+                "Point-shadow selected face, face " + std::to_string(face)
+            ),
+            "A caster on the selected point-shadow face must shadow the receiver."
+        );
+
+        REQUIRE_OPERATION(
+            clearPointShadowFace(face),
+            "The selected point-shadow face should reset after its test."
+        );
+    }
+
+    std::cout
+        << "[PASS] All six point-shadow faces pass lit-isolation and shadowed-pixel tests.\\n";
 
     std::cout << "Katz.Render.VulkanShadowDebug: PASS\n";
 
