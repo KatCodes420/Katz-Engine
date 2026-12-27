@@ -2177,6 +2177,211 @@ int main()
     std::cout
         << "[PASS] All three fitted directional cascade cameras render and sample real shadows.\n";
 
+    // Verify that the real fitted shadow-map frusta reject receivers
+    // beyond their horizontal and vertical projection boundaries.
+    // Move the scene camera and receiver together so the tested receiver
+    // remains at the center pixel and retains the same view depth.
+    const auto renderCascadeOutsideReceiver = [&](
+        std::size_t cascade,
+        const Katz::Math::Vector3& offset
+    ) -> bool
+    {
+        if (cascade >= Katz::Render::DirectionalShadowCascadeCount)
+        {
+            error = "Invalid cascade index for frustum-edge test.";
+            return false;
+        }
+
+        Katz::Math::CameraDesc edgeCameraDesc = fittedViewCameraDesc;
+        edgeCameraDesc.transform.position =
+            fittedViewCameraDesc.transform.position + offset;
+
+        const auto edgeCamera = Katz::Math::Camera::Create(
+            edgeCameraDesc,
+            error
+        );
+
+        if (!edgeCamera.has_value())
+        {
+            return false;
+        }
+
+        Katz::Render::CameraUniformData edgeCameraData{};
+
+        if (!Katz::Render::BuildCameraUniformData(
+                *edgeCamera,
+                edgeCameraData,
+                error
+            ))
+        {
+            return false;
+        }
+
+        const auto& range = fittedCascadeRanges[cascade];
+        const float receiverViewDepth =
+            (range.nearDistance + range.farDistance) * 0.5F;
+
+        const Katz::Math::Vector3 receiverPosition =
+            fittedViewCamera->GetPosition() +
+            fittedViewCamera->GetForward() * receiverViewDepth +
+            offset;
+
+        Katz::Math::Transform3D receiverTransform{};
+        receiverTransform.position = {
+            receiverPosition.x,
+            receiverPosition.y,
+            receiverPosition.z - 0.5F
+        };
+
+        Katz::Render::ObjectUniformData receiverObjectData{};
+        receiverObjectData.model = receiverTransform.GetMatrix().Data();
+
+        sceneCameraData = edgeCameraData;
+        sceneObjectData = receiverObjectData;
+
+        return renderProductionScene();
+    };
+
+    for (std::size_t cascade = 0U;
+         cascade < Katz::Render::DirectionalShadowCascadeCount;
+         ++cascade)
+    {
+        const auto& cascadeCamera =
+            *fittedDirectionalCameras[cascade];
+        const auto& cascadeCameraDesc =
+            fittedDirectionalCameraDescs[cascade];
+
+        // The caster remains in the middle of the map from the preceding
+        // fitted-cascade test. Move the receiver more than half the map width
+        // or height while preserving its perspective view depth.
+        const float outsideHorizontalDistance =
+            cascadeCameraDesc.orthographicWidth * 0.60F;
+        const float outsideVerticalDistance =
+            cascadeCameraDesc.orthographicHeight * 0.60F;
+
+        const std::array<Katz::Math::Vector3, 2U> edgeOffsets{
+            cascadeCamera.GetRight() * outsideHorizontalDistance,
+            cascadeCamera.GetUp() * outsideVerticalDistance
+        };
+
+        constexpr std::array<const char*, 2U> edgeLabels{
+            "horizontal", "vertical"
+        };
+
+        for (std::size_t edge = 0U; edge < edgeOffsets.size(); ++edge)
+        {
+            REQUIRE_OPERATION(
+                renderCascadeOutsideReceiver(cascade, edgeOffsets[edge]),
+                "Cascade receiver outside the fitted frustum should render."
+            );
+
+            REQUIRE(
+                checkPixel(
+                    cascadeTestCenterX,
+                    cascadeTestCenterY,
+                    {255U, 255U, 255U, 255U},
+                    12U,
+                    std::string("Outside fitted cascade ") +
+                        std::to_string(cascade) + " " + edgeLabels[edge]
+                ),
+                "A receiver outside a fitted cascade's XY bounds must remain lit."
+            );
+        }
+
+        std::cout
+            << "[PASS] Fitted cascade " << cascade
+            << " rejects receivers beyond horizontal and vertical map edges.\n";
+    }
+
+    // Receivers beyond the last directional split must remain lit even
+    // when every cascade contains a depth value that would shadow them.
+    for (std::size_t cascade = 0U;
+         cascade < Katz::Render::DirectionalShadowCascadeCount;
+         ++cascade)
+    {
+        REQUIRE_OPERATION(
+            clearDirectionalCascade(cascade, 0.0F),
+            "Far-distance test should initialize every cascade as shadowed."
+        );
+    }
+
+    constexpr float beyondFinalCascadeViewDepth = 95.0F;
+    const Katz::Math::Vector3 beyondRangeReceiverPosition =
+        fittedViewCamera->GetPosition() +
+        fittedViewCamera->GetForward() * beyondFinalCascadeViewDepth;
+
+    const Katz::Math::Vector4 beyondRangeReceiverClip =
+        fittedViewCamera->GetViewProjectionMatrix().Transform({
+            beyondRangeReceiverPosition.x,
+            beyondRangeReceiverPosition.y,
+            beyondRangeReceiverPosition.z,
+            1.0F
+        });
+
+    const float measuredBeyondRangeViewDepth =
+        Katz::Math::Dot(
+            beyondRangeReceiverPosition - fittedViewCamera->GetPosition(),
+            fittedViewCamera->GetForward()
+        );
+
+    std::cout
+        << "[INFO] Beyond-range receiver view depth: "
+        << measuredBeyondRangeViewDepth
+        << ", clip W: " << beyondRangeReceiverClip.w
+        << ", cascade far distance: "
+        << sceneShadowData.directionalCascadeSplits[2]
+        << static_cast<char>(10);
+
+    REQUIRE(
+        std::isfinite(beyondRangeReceiverClip.w) &&
+            beyondRangeReceiverClip.w > fittedCascadeSplits[2],
+        "Beyond-range receiver clip W should exceed the final cascade distance."
+    );
+
+    // At 95 units, the original 1.6-unit triangle becomes subpixel-sized.
+    // Enlarge it while compensating for its local centroid at Y = -4/15,
+    // keeping the sampled center pixel covered and the receiver depth at 95.
+    constexpr float beyondRangeReceiverScale = 50.0F;
+
+    Katz::Math::Transform3D beyondRangeReceiverTransform{};
+    beyondRangeReceiverTransform.position = {
+        beyondRangeReceiverPosition.x,
+        beyondRangeReceiverPosition.y +
+            (4.0F / 15.0F) * beyondRangeReceiverScale,
+        beyondRangeReceiverPosition.z - 0.5F
+    };
+    beyondRangeReceiverTransform.scale = {
+        beyondRangeReceiverScale,
+        beyondRangeReceiverScale,
+        1.0F
+    };
+
+    Katz::Render::ObjectUniformData beyondRangeReceiverObjectData{};
+    beyondRangeReceiverObjectData.model =
+        beyondRangeReceiverTransform.GetMatrix().Data();
+
+    sceneCameraData = fittedReceiverCameraData;
+    sceneObjectData = beyondRangeReceiverObjectData;
+
+    REQUIRE_OPERATION(
+        renderProductionScene(),
+        "Receiver beyond the final cascade distance should render."
+    );
+
+    REQUIRE(
+        checkPixel(
+            cascadeTestCenterX,
+            cascadeTestCenterY,
+            {255U, 255U, 255U, 255U},
+            12U,
+            "Receiver beyond final directional cascade distance"
+        ),
+        "A receiver beyond 90 units should remain lit even when all cascade maps are shadowed."
+    );
+
+    std::cout
+        << "[PASS] Receiver beyond the final 90-unit cascade distance remains lit.\n";
+
     // Restore the identity-matrix fixtures used by the remaining tests.
     sceneCameraData = savedFittedCascadeSceneCameraData;
     sceneObjectData = savedFittedCascadeSceneObjectData;
