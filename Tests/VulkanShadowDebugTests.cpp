@@ -2654,6 +2654,150 @@ int main()
     std::cout
         << "[PASS] Directional-light rotation regression completed for all cascades and restored the baseline shadow maps.\n";
 
+    // Move a fixed-size caster laterally across each stationary receiver.
+    // The light and fitted shadow camera remain fixed throughout each sweep.
+    constexpr std::array<float, 7U> movingCasterOffsetMultipliers{
+        -3.0F, -2.0F, -1.0F, 0.0F, 1.0F, 2.0F, 3.0F
+    };
+
+    constexpr unsigned int movingCasterDarkThreshold = 20U;
+    constexpr unsigned int movingCasterLitThreshold = 235U;
+
+    for (std::size_t cascade = 0U;
+         cascade < Katz::Render::DirectionalShadowCascadeCount;
+         ++cascade)
+    {
+        const auto& baseCascadeCamera =
+            *fittedDirectionalCameras[cascade];
+        const auto& baseCascadeDesc =
+            fittedDirectionalCameraDescs[cascade];
+        const Katz::Math::Vector3 receiverPosition =
+            stationaryRotationReceiverPositions[cascade];
+
+        const float worldUnitsPerTexel =
+            baseCascadeDesc.orthographicWidth /
+            static_cast<float>(mapExtent);
+        const float casterHalfExtent = worldUnitsPerTexel * 3.0F;
+        const float casterScale = casterHalfExtent / 0.18F;
+        const float casterLightOffset =
+            baseCascadeDesc.farPlane * 0.01F;
+
+        Katz::Math::Transform3D movingCasterTransform{};
+        movingCasterTransform.scale = {
+            casterScale,
+            casterScale,
+            1.0F
+        };
+
+        Katz::Render::ObjectUniformData movingReceiverObject{};
+        Katz::Math::Transform3D movingReceiverTransform{};
+        movingReceiverTransform.position = {
+            receiverPosition.x,
+            receiverPosition.y,
+            receiverPosition.z - 0.5F
+        };
+        movingReceiverObject.model =
+            movingReceiverTransform.GetMatrix().Data();
+
+        sceneCameraData = fittedReceiverCameraData;
+        sceneObjectData = movingReceiverObject;
+
+        std::array<unsigned int, movingCasterOffsetMultipliers.size()>
+            measuredBrightness{};
+
+        for (std::size_t sample = 0U;
+             sample < movingCasterOffsetMultipliers.size();
+             ++sample)
+        {
+            const float lateralOffset =
+                movingCasterOffsetMultipliers[sample] *
+                casterHalfExtent;
+
+            movingCasterTransform.position =
+                receiverPosition +
+                fittedCascadeLightDirection * casterLightOffset +
+                baseCascadeCamera.GetRight() * lateralOffset;
+
+            stationaryRotationCasterObjects[cascade].model =
+                movingCasterTransform.GetMatrix().Data();
+
+            REQUIRE_OPERATION(
+                renderStationaryDirectionalCaster(
+                    cascade,
+                    baseCascadeCamera
+                ),
+                "Moving caster should render into the stationary cascade."
+            );
+
+            REQUIRE_OPERATION(
+                renderProductionScene(),
+                "Stationary receiver should render after caster translation."
+            );
+
+            measuredBrightness[sample] =
+                std::to_integer<unsigned int>(
+                    pixels[pixelOffset(
+                        cascadeTestCenterX,
+                        cascadeTestCenterY
+                    )]
+                );
+        }
+
+        REQUIRE(
+            measuredBrightness[3U] <= movingCasterDarkThreshold,
+            "Caster centered over the receiver should produce a dark center pixel."
+        );
+
+        REQUIRE(
+            measuredBrightness[0U] >= movingCasterLitThreshold &&
+            measuredBrightness[1U] >= movingCasterLitThreshold &&
+            measuredBrightness[5U] >= movingCasterLitThreshold &&
+            measuredBrightness[6U] >= movingCasterLitThreshold,
+            "Caster moved at least two half-extents away should leave the receiver lit."
+        );
+
+        REQUIRE(
+            measuredBrightness[2U] > movingCasterDarkThreshold &&
+            measuredBrightness[2U] < movingCasterLitThreshold &&
+            measuredBrightness[4U] > movingCasterDarkThreshold &&
+            measuredBrightness[4U] < movingCasterLitThreshold,
+            "Both intermediate caster positions should produce partial PCF shadowing."
+        );
+
+        std::cout
+            << "[PASS] Moving caster crosses stationary cascade "
+            << cascade
+            << " receiver. Center-pixel profile:";
+
+        for (const unsigned int brightness : measuredBrightness)
+        {
+            std::cout << " " << brightness;
+        }
+
+        std::cout << ".\n";
+
+        // Restore the original stationary caster and depth map so later
+        // camera-stability tests begin with the baseline shadow contents.
+        movingCasterTransform.position =
+            receiverPosition +
+            fittedCascadeLightDirection * casterLightOffset;
+        stationaryRotationCasterObjects[cascade].model =
+            movingCasterTransform.GetMatrix().Data();
+
+        REQUIRE_OPERATION(
+            renderStationaryDirectionalCaster(
+                cascade,
+                baseCascadeCamera
+            ),
+            "Baseline stationary caster shadow map should be restored."
+        );
+    }
+
+    sceneCameraData = fittedReceiverCameraData;
+
+    std::cout
+        << "[PASS] Moving directional casters cross all three stationary receivers and restore their baseline maps.\n";
+
     // Verify real shadow stability while the view camera moves by less than
     // one shadow-map texel. The world-space caster and receiver stay fixed.
     for (std::size_t cascade = 0U;
