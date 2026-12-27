@@ -1,4 +1,5 @@
 #include <Katz/Render/ShadowUpdateScheduler.hpp>
+#include <Katz/Render/ShadowUpdateInputs.hpp>
 
 #include <array>
 #include <cmath>
@@ -368,6 +369,212 @@ int main()
 
     std::cout
         << "[PASS] Point faces, three directional cascades, and spotlight obey independent 30 Hz update limits.\\n";
+
+    // Test the same matrix-change detection used by the runtime.
+    using Katz::Render::ShadowMatrixData;
+    using Katz::Render::ShadowMatricesDiffer;
+    using Katz::Render::ShadowUpdateInputsChanged;
+
+    ShadowMatrixData baselineMatrix{};
+    baselineMatrix[0] = 1.0F;
+    baselineMatrix[5] = 1.0F;
+    baselineMatrix[10] = 1.0F;
+    baselineMatrix[15] = 1.0F;
+
+    if (!Check(
+        !ShadowMatricesDiffer(baselineMatrix, baselineMatrix),
+        "Identical finite shadow matrices should be considered unchanged."
+    ))
+    {
+        return EXIT_FAILURE;
+    }
+
+    ShadowMatrixData subToleranceMatrix = baselineMatrix;
+    subToleranceMatrix[12] =
+        Katz::Render::ShadowMatrixChangeTolerance * 0.5F;
+
+    if (!Check(
+        !ShadowMatricesDiffer(subToleranceMatrix, baselineMatrix),
+        "Matrix noise below the configured tolerance should not dirty a shadow map."
+    ))
+    {
+        return EXIT_FAILURE;
+    }
+
+    ShadowMatrixData changedMatrix = baselineMatrix;
+    changedMatrix[12] =
+        Katz::Render::ShadowMatrixChangeTolerance * 2.0F;
+
+    if (!Check(
+        ShadowMatricesDiffer(changedMatrix, baselineMatrix),
+        "A matrix change above the configured tolerance should be detected."
+    ))
+    {
+        return EXIT_FAILURE;
+    }
+
+    ShadowMatrixData nanMatrix = baselineMatrix;
+    nanMatrix[7] = std::numeric_limits<float>::quiet_NaN();
+
+    ShadowMatrixData infiniteMatrix = baselineMatrix;
+    infiniteMatrix[9] = std::numeric_limits<float>::infinity();
+
+    if (!Check(
+        ShadowMatricesDiffer(nanMatrix, baselineMatrix) &&
+        ShadowMatricesDiffer(baselineMatrix, infiniteMatrix),
+        "Non-finite current or previously rendered matrices should trigger a refresh."
+    ))
+    {
+        return EXIT_FAILURE;
+    }
+
+    if (!Check(
+        ShadowUpdateInputsChanged(
+            false,
+            baselineMatrix,
+            baselineMatrix,
+            baselineMatrix,
+            baselineMatrix
+        ),
+        "A shadow map that has never rendered should be considered dirty."
+    ))
+    {
+        return EXIT_FAILURE;
+    }
+
+    if (!Check(
+        !ShadowUpdateInputsChanged(
+            true,
+            baselineMatrix,
+            baselineMatrix,
+            baselineMatrix,
+            baselineMatrix
+        ),
+        "Unchanged camera and caster matrices should not trigger another update."
+    ))
+    {
+        return EXIT_FAILURE;
+    }
+
+    if (!Check(
+        ShadowUpdateInputsChanged(
+            true,
+            changedMatrix,
+            baselineMatrix,
+            baselineMatrix,
+            baselineMatrix
+        ),
+        "A changed shadow camera matrix should trigger a refresh."
+    ))
+    {
+        return EXIT_FAILURE;
+    }
+
+    if (!Check(
+        ShadowUpdateInputsChanged(
+            true,
+            baselineMatrix,
+            baselineMatrix,
+            changedMatrix,
+            baselineMatrix
+        ),
+        "A moved shadow caster should trigger a refresh."
+    ))
+    {
+        return EXIT_FAILURE;
+    }
+
+    if (!Check(
+        !ShadowUpdateInputsChanged(
+            true,
+            subToleranceMatrix,
+            baselineMatrix,
+            subToleranceMatrix,
+            baselineMatrix
+        ),
+        "Sub-tolerance camera and caster noise should not trigger a refresh."
+    ))
+    {
+        return EXIT_FAILURE;
+    }
+
+    // A changed camera matrix should dirty only its own map.
+    std::array<ShadowMatrixData, runtimeShadowMapCount>
+        previousShadowMatrices{};
+    std::array<ShadowMatrixData, runtimeShadowMapCount>
+        currentShadowMatrices{};
+    std::array<ShadowMatrixData, runtimeShadowMapCount>
+        previousCasterMatrices{};
+
+    previousShadowMatrices.fill(baselineMatrix);
+    currentShadowMatrices.fill(baselineMatrix);
+    previousCasterMatrices.fill(baselineMatrix);
+
+    currentShadowMatrices[directionalCascade1Slot] = changedMatrix;
+
+    bool onlyOneCameraMapDirty = true;
+
+    for (std::size_t index = 0U;
+         index < runtimeShadowMapCount;
+         ++index)
+    {
+        const bool mapChanged = ShadowUpdateInputsChanged(
+            true,
+            currentShadowMatrices[index],
+            previousShadowMatrices[index],
+            baselineMatrix,
+            previousCasterMatrices[index]
+        );
+
+        onlyOneCameraMapDirty =
+            onlyOneCameraMapDirty &&
+            (mapChanged == (index == directionalCascade1Slot));
+    }
+
+    if (!Check(
+        onlyOneCameraMapDirty,
+        "Changing one cascade camera should dirty only that cascade."
+    ))
+    {
+        return EXIT_FAILURE;
+    }
+
+    // The runtime's animated caster is shared by all ten shadow scenes.
+    // Moving it should therefore dirty all maps whose last caster matrix
+    // still represents the previous transform.
+    bool sharedCasterDirtiesEveryMap = true;
+
+    for (std::size_t index = 0U;
+         index < runtimeShadowMapCount;
+         ++index)
+    {
+        sharedCasterDirtiesEveryMap =
+            sharedCasterDirtiesEveryMap &&
+            ShadowUpdateInputsChanged(
+                true,
+                baselineMatrix,
+                previousShadowMatrices[index],
+                changedMatrix,
+                previousCasterMatrices[index]
+            );
+    }
+
+    if (!Check(
+        sharedCasterDirtiesEveryMap,
+        "A shared moving caster should dirty all ten shadow maps."
+    ))
+    {
+        return EXIT_FAILURE;
+    }
+
+    std::cout
+        << "[PASS] Runtime shadow-input detection handles initial, camera, caster, and unchanged states.\\n";
+
+    std::cout
+        << "[PASS] Shadow matrix tolerance rejects small noise and detects non-finite values.\\n";
+
+    std::cout
+        << "[PASS] Camera changes dirty only their map; shared caster changes dirty all ten maps.\\n";
 
     const ShadowUpdateScheduler zeroInterval{0.0};
 

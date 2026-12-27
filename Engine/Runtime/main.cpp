@@ -18,6 +18,7 @@
 #include <Katz/Render/DirectionalShadowCascades.hpp>
 #include <Katz/Render/FrameRenderer.hpp>
 #include <Katz/Render/ShadowUpdateScheduler.hpp>
+#include <Katz/Render/ShadowUpdateInputs.hpp>
 #include <Katz/Render/Material.hpp>
 #include <Katz/Render/Mesh.hpp>
 #include <Katz/Render/Renderable.hpp>
@@ -3159,7 +3160,7 @@ int main(int argc, char* argv[])
     double elapsedSeconds = 0.0;
     std::uint64_t presentedFrames = 0U;
 
-    using ShadowMatrixData = std::array<float, 16U>;
+    using ShadowMatrixData = Render::ShadowMatrixData;
 
     std::array<Render::ShadowUpdateScheduler, shadowMapCount>
         shadowSchedulers{};
@@ -3502,24 +3503,6 @@ int main(int argc, char* argv[])
         // Compare current shadow inputs with the last successfully rendered
         // state. A small tolerance avoids dirtying maps for floating-point
         // noise when a camera is stationary.
-        const auto matricesDiffer = [](
-            const ShadowMatrixData& current,
-            const ShadowMatrixData& previous
-        )
-        {
-            for (std::size_t index = 0U; index < current.size(); ++index)
-            {
-                if (!std::isfinite(current[index]) ||
-                    !std::isfinite(previous[index]) ||
-                    std::abs(current[index] - previous[index]) > 1.0e-5F)
-                {
-                    return true;
-                }
-            }
-
-            return false;
-        };
-
         const ShadowMatrixData currentCasterMatrix =
             rotatingCubeTransform.GetMatrix().Data();
 
@@ -3531,15 +3514,13 @@ int main(int argc, char* argv[])
             const ShadowMatrixData currentShadowMatrix =
                 shadowPassCamera.GetViewProjectionMatrix().Data();
 
-            if (!hasRenderedShadow[index] ||
-                matricesDiffer(
-                    currentShadowMatrix,
-                    lastRenderedShadowMatrices[index]
-                ) ||
-                matricesDiffer(
-                    currentCasterMatrix,
-                    lastRenderedCasterMatrices[index]
-                ))
+            if (Render::ShadowUpdateInputsChanged(
+                hasRenderedShadow[index],
+                currentShadowMatrix,
+                lastRenderedShadowMatrices[index],
+                currentCasterMatrix,
+                lastRenderedCasterMatrices[index]
+            ))
             {
                 shadowSchedulers[index].MarkDirty();
             }
