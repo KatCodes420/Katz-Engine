@@ -4587,6 +4587,330 @@ int main()
         "A receiver outside the caster projection should remain lit."
     );
 
+    // Verify that two independent casters can move without disturbing
+    // the other caster or the stationary receiver.
+    const CameraUniformData savedIndependentCasterCameraData =
+        sceneCameraData;
+    const ObjectUniformData savedIndependentCasterObjectData =
+        sceneObjectData;
+    const SceneLightingBlockData savedIndependentCasterLightingData =
+        sceneLightingData;
+    const SceneShadowCameraBlockData savedIndependentCasterShadowData =
+        sceneShadowData;
+
+    // Place two square casters at separate horizontal positions.
+    // The receiver and camera remain fixed throughout all three samples.
+    std::array<ShadowCasterVertex, 12U> twoCasterVertices{};
+
+    for (std::size_t vertex = 0U;
+         vertex < shadowCasterVertices.size();
+         ++vertex)
+    {
+        twoCasterVertices[vertex] = shadowCasterVertices[vertex];
+        twoCasterVertices[vertex].x -= 0.25F;
+
+        twoCasterVertices[vertex + 6U] = shadowCasterVertices[vertex];
+        twoCasterVertices[vertex + 6U].x += 0.25F;
+    }
+
+    BufferDesc twoCasterBufferDesc{};
+    twoCasterBufferDesc.sizeBytes = sizeof(twoCasterVertices);
+    twoCasterBufferDesc.usage = BufferUsage::Vertex;
+    twoCasterBufferDesc.dynamic = true;
+
+    const BufferCreateResult twoCasterBuffer = device.CreateBuffer(
+        twoCasterBufferDesc,
+        std::as_bytes(std::span{twoCasterVertices})
+    );
+
+    REQUIRE_CREATED(
+        twoCasterBuffer,
+        "Independent shadow caster vertex buffer should be created."
+    );
+
+    // Use identity camera and receiver transforms. Cascade zero is selected
+    // at this view depth, and the directional light points along +Z.
+    sceneCameraData = {};
+    SetIdentity(sceneCameraData.viewProjection);
+    sceneCameraData.cameraPosition = {0.0F, 0.0F, 2.0F, 1.0F};
+
+    sceneObjectData = {};
+    SetIdentity(sceneObjectData.model);
+
+    sceneLightingData.lighting.lightDirection = {
+        0.0F, 0.0F, 1.0F, 0.0F
+    };
+    sceneLightingData.lighting.lightColorIntensity = {
+        1.0F, 1.0F, 1.0F, 1.0F
+    };
+    sceneLightingData.lighting.surfaceResponse = {
+        0.0F, 1.0F, 0.0F, 0.0F
+    };
+
+    SetIdentity(sceneShadowData.directionalLightViewProjection[0U]);
+
+    const auto writeTwoCasterVertices = [&]() -> bool
+    {
+        return device.WriteBuffer(
+            twoCasterBuffer.handle,
+            0U,
+            std::as_bytes(std::span{twoCasterVertices}),
+            error
+        );
+    };
+
+    const auto renderTwoCasterDepthMap = [&]() -> bool
+    {
+        if (!device.WriteBuffer(
+                sceneCameraBuffer.handle,
+                0U,
+                std::as_bytes(std::span{&sceneCameraData, 1U}),
+                error
+            ) ||
+            !device.WriteBuffer(
+                sceneObjectBuffer.handle,
+                0U,
+                std::as_bytes(std::span{&sceneObjectData, 1U}),
+                error
+            ))
+        {
+            return false;
+        }
+
+        if (!device.BeginFrame(error))
+        {
+            return false;
+        }
+
+        const bool drawOk =
+            device.BindRenderTarget(depthTargets[6U], error) &&
+            device.SetViewport(mapViewport, error) &&
+            device.SetScissor(mapScissor, error) &&
+            device.ClearColor({0.0F, 0.0F, 0.0F, 1.0F}, error) &&
+            device.ClearDepth(1.0F, error) &&
+            device.BindGraphicsPipeline(shadowCasterPipeline.handle, error) &&
+            device.BindDescriptorSet(0U, sceneCameraSet.handle, error) &&
+            device.BindDescriptorSet(1U, sceneObjectSet.handle, error) &&
+            device.BindVertexBuffer(twoCasterBuffer.handle, 0U, error) &&
+            device.Draw(12U, 1U, 0U, 0U, error);
+
+        if (!drawOk)
+        {
+            std::string abortError;
+            device.AbortFrame(abortError);
+
+            if (!abortError.empty())
+            {
+                error += " " + abortError;
+            }
+
+            return false;
+        }
+
+        return device.EndFrame(error);
+    };
+
+    REQUIRE_OPERATION(
+        device.WriteBuffer(
+            uniformBuffer.handle,
+            0U,
+            std::as_bytes(std::span{&sceneLightingData, 1U}),
+            error
+        ) &&
+        device.WriteBuffer(
+            sceneShadowBuffer.handle,
+            0U,
+            std::as_bytes(std::span{&sceneShadowData, 1U}),
+            error
+        ),
+        "Independent caster lighting and shadow uniforms should upload."
+    );
+
+    REQUIRE_OPERATION(
+        writeTwoCasterVertices(),
+        "Both independent caster vertex ranges should upload."
+    );
+
+    constexpr std::uint32_t firstCasterSampleX = 48U;
+    constexpr std::uint32_t secondCasterSampleX = 80U;
+    constexpr unsigned int casterPixelTolerance = 5U;
+
+    const std::array<unsigned int, 4U> expectedShadowPixel{
+        0U, 0U, 0U, 255U
+    };
+    const std::array<unsigned int, 4U> expectedLitPixel{
+        255U, 255U, 255U, 255U
+    };
+
+    const auto renderAndReadTwoCasters = [&]() -> bool
+    {
+        return
+            renderTwoCasterDepthMap() &&
+            renderProductionScene();
+    };
+
+    REQUIRE_OPERATION(
+        renderAndReadTwoCasters(),
+        "Both casters should render and shadow the stationary receiver."
+    );
+
+    REQUIRE(
+        checkPixel(
+            firstCasterSampleX,
+            sceneCenterY,
+            expectedShadowPixel,
+            casterPixelTolerance,
+            "First caster baseline shadow"
+        ) &&
+        checkPixel(
+            secondCasterSampleX,
+            sceneCenterY,
+            expectedShadowPixel,
+            casterPixelTolerance,
+            "Second caster baseline shadow"
+        ),
+        "Both separated casters should shadow their own receiver regions."
+    );
+
+    const auto stationaryReceiverModel = sceneObjectData.model;
+    const auto stationaryReceiverViewProjection =
+        sceneCameraData.viewProjection;
+
+    // Move only the first caster away from its original receiver location.
+    for (std::size_t vertex = 0U; vertex < 6U; ++vertex)
+    {
+        twoCasterVertices[vertex].x -= 0.45F;
+    }
+
+    REQUIRE_OPERATION(
+        device.WriteBuffer(
+            twoCasterBuffer.handle,
+            0U,
+            std::as_bytes(std::span{twoCasterVertices}.first(6U)),
+            error
+        ),
+        "Only the first caster's vertices should update."
+    );
+
+    REQUIRE_OPERATION(
+        renderAndReadTwoCasters(),
+        "The first caster movement should render and read back."
+    );
+
+    REQUIRE(
+        checkPixel(
+            firstCasterSampleX,
+            sceneCenterY,
+            expectedLitPixel,
+            casterPixelTolerance,
+            "First receiver after moving its caster"
+        ) &&
+        checkPixel(
+            secondCasterSampleX,
+            sceneCenterY,
+            expectedShadowPixel,
+            casterPixelTolerance,
+            "Stationary second caster after first caster movement"
+        ),
+        "Moving the first caster should remove only its shadow."
+    );
+
+    REQUIRE(
+        sceneObjectData.model == stationaryReceiverModel &&
+        sceneCameraData.viewProjection == stationaryReceiverViewProjection,
+        "The receiver model and camera should remain unchanged during first-caster movement."
+    );
+
+    // Restore the first caster and move only the second caster.
+    for (std::size_t vertex = 0U; vertex < 6U; ++vertex)
+    {
+        twoCasterVertices[vertex].x += 0.45F;
+        twoCasterVertices[vertex + 6U].x += 0.45F;
+    }
+
+    REQUIRE_OPERATION(
+        writeTwoCasterVertices(),
+        "Restored first and moved second caster vertices should upload."
+    );
+
+    REQUIRE_OPERATION(
+        renderAndReadTwoCasters(),
+        "The second caster movement should render and read back."
+    );
+
+    REQUIRE(
+        checkPixel(
+            firstCasterSampleX,
+            sceneCenterY,
+            expectedShadowPixel,
+            casterPixelTolerance,
+            "Stationary first caster after second caster movement"
+        ) &&
+        checkPixel(
+            secondCasterSampleX,
+            sceneCenterY,
+            expectedLitPixel,
+            casterPixelTolerance,
+            "Second receiver after moving its caster"
+        ),
+        "Moving the second caster should remove only its shadow."
+    );
+
+    REQUIRE(
+        sceneObjectData.model == stationaryReceiverModel &&
+        sceneCameraData.viewProjection == stationaryReceiverViewProjection,
+        "The receiver model and camera should remain unchanged during second-caster movement."
+    );
+
+    std::cout
+        << "[PASS] Two Vulkan casters independently move their shadows while "
+        << "the other caster and stationary receiver remain unchanged.\n";
+
+    // Restore all production uniforms and the original single-caster depth
+    // map so the following PCF regression checks retain their baseline.
+    sceneCameraData = savedIndependentCasterCameraData;
+    sceneObjectData = savedIndependentCasterObjectData;
+    sceneLightingData = savedIndependentCasterLightingData;
+    sceneShadowData = savedIndependentCasterShadowData;
+
+    REQUIRE_OPERATION(
+        device.WriteBuffer(
+            sceneCameraBuffer.handle,
+            0U,
+            std::as_bytes(std::span{&sceneCameraData, 1U}),
+            error
+        ) &&
+        device.WriteBuffer(
+            sceneObjectBuffer.handle,
+            0U,
+            std::as_bytes(std::span{&sceneObjectData, 1U}),
+            error
+        ) &&
+        device.WriteBuffer(
+            uniformBuffer.handle,
+            0U,
+            std::as_bytes(std::span{&sceneLightingData, 1U}),
+            error
+        ) &&
+        device.WriteBuffer(
+            sceneShadowBuffer.handle,
+            0U,
+            std::as_bytes(std::span{&sceneShadowData, 1U}),
+            error
+        ),
+        "Original scene, lighting, and shadow uniforms should be restored."
+    );
+
+    REQUIRE_OPERATION(
+        renderShadowCaster(),
+        "Original directional caster depth map should be restored."
+    );
+
+    REQUIRE_OPERATION(
+        renderProductionScene(),
+        "Original production receiver image should be restored."
+    );
+
     std::cout
         << "[PASS] Real caster produces a shadow; outside receiver remains lit.\n";
 
