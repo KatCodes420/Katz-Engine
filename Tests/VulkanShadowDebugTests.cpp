@@ -2795,6 +2795,146 @@ int main()
 
     sceneCameraData = fittedReceiverCameraData;
 
+    // Move the caster toward and away from the fixed directional light.
+    // Positive offsets follow the light direction (+Z), placing the caster
+    // between the light and receiver. Negative offsets put it behind receiver.
+    constexpr std::array<float, 7U> casterDepthOffsetFractions{
+        -0.020F, -0.010F, -0.005F,
+         0.0025F, 0.005F, 0.010F, 0.020F
+    };
+
+    constexpr unsigned int casterDepthLitThreshold = 235U;
+    constexpr unsigned int casterDepthShadowThreshold = 20U;
+
+    for (std::size_t cascade = 0U;
+         cascade < Katz::Render::DirectionalShadowCascadeCount;
+         ++cascade)
+    {
+        const auto& baseCascadeCamera =
+            *fittedDirectionalCameras[cascade];
+        const auto& baseCascadeDesc =
+            fittedDirectionalCameraDescs[cascade];
+        const Katz::Math::Vector3 receiverPosition =
+            stationaryRotationReceiverPositions[cascade];
+
+        const float casterHalfExtent =
+            (baseCascadeDesc.orthographicWidth /
+                static_cast<float>(mapExtent)) * 3.0F;
+        const float casterScale = casterHalfExtent / 0.18F;
+
+        Katz::Math::Transform3D depthMovingCasterTransform{};
+        depthMovingCasterTransform.scale = {
+            casterScale,
+            casterScale,
+            1.0F
+        };
+
+        Katz::Math::Transform3D depthSweepReceiverTransform{};
+        depthSweepReceiverTransform.position = {
+            receiverPosition.x,
+            receiverPosition.y,
+            receiverPosition.z - 0.5F
+        };
+
+        Katz::Render::ObjectUniformData depthSweepReceiverObject{};
+        depthSweepReceiverObject.model =
+            depthSweepReceiverTransform.GetMatrix().Data();
+
+        sceneCameraData = fittedReceiverCameraData;
+        sceneObjectData = depthSweepReceiverObject;
+
+        std::array<unsigned int, casterDepthOffsetFractions.size()>
+            measuredDepthBrightness{};
+
+        for (std::size_t sample = 0U;
+             sample < casterDepthOffsetFractions.size();
+             ++sample)
+        {
+            const float lightAxisOffset =
+                casterDepthOffsetFractions[sample] *
+                baseCascadeDesc.farPlane;
+
+            depthMovingCasterTransform.position =
+                receiverPosition +
+                fittedCascadeLightDirection * lightAxisOffset;
+
+            stationaryRotationCasterObjects[cascade].model =
+                depthMovingCasterTransform.GetMatrix().Data();
+
+            REQUIRE_OPERATION(
+                renderStationaryDirectionalCaster(
+                    cascade,
+                    baseCascadeCamera
+                ),
+                "Caster should render at its requested light-axis depth."
+            );
+
+            REQUIRE_OPERATION(
+                renderProductionScene(),
+                "Fixed receiver should render after caster depth movement."
+            );
+
+            measuredDepthBrightness[sample] =
+                std::to_integer<unsigned int>(
+                    pixels[pixelOffset(
+                        cascadeTestCenterX,
+                        cascadeTestCenterY
+                    )]
+                );
+        }
+
+        // All three negative offsets place the caster behind the receiver.
+        REQUIRE(
+            measuredDepthBrightness[0U] >= casterDepthLitThreshold &&
+            measuredDepthBrightness[1U] >= casterDepthLitThreshold &&
+            measuredDepthBrightness[2U] >= casterDepthLitThreshold,
+            "A caster behind the receiver should not cast a directional shadow onto it."
+        );
+
+        // Every positive offset places the caster between the light and
+        // receiver, with enough separation to exceed the production bias.
+        REQUIRE(
+            measuredDepthBrightness[3U] <= casterDepthShadowThreshold &&
+            measuredDepthBrightness[4U] <= casterDepthShadowThreshold &&
+            measuredDepthBrightness[5U] <= casterDepthShadowThreshold &&
+            measuredDepthBrightness[6U] <= casterDepthShadowThreshold,
+            "A caster between the directional light and receiver should shadow it at every tested distance."
+        );
+
+        std::cout
+            << "[PASS] Cascade " << cascade
+            << " caster depth sweep (negative=behind, positive=toward light):";
+
+        for (const unsigned int brightness : measuredDepthBrightness)
+        {
+            std::cout << " " << brightness;
+        }
+
+        std::cout << ".\n";
+
+        // Restore the original caster depth and shadow map.
+        depthMovingCasterTransform.position =
+            receiverPosition +
+            fittedCascadeLightDirection *
+                (baseCascadeDesc.farPlane * 0.01F);
+
+        stationaryRotationCasterObjects[cascade].model =
+            depthMovingCasterTransform.GetMatrix().Data();
+
+        REQUIRE_OPERATION(
+            renderStationaryDirectionalCaster(
+                cascade,
+                baseCascadeCamera
+            ),
+            "Baseline caster depth should be restored after the depth sweep."
+        );
+    }
+
+    sceneCameraData = fittedReceiverCameraData;
+
+    std::cout
+        << "[PASS] Caster movement toward and away from the directional light preserves correct shadow depth ordering in all three cascades.\n";
+
     std::cout
         << "[PASS] Moving directional casters cross all three stationary receivers and restore their baseline maps.\n";
 
