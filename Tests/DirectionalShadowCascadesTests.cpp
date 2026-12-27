@@ -144,6 +144,273 @@ namespace
 
         return true;
     }
+
+    bool NearlyEqualVector(
+        const Math::Vector3& lhs,
+        const Math::Vector3& rhs,
+        float tolerance = 2.0e-4F
+    )
+    {
+        return NearlyEqual(lhs.x, rhs.x, tolerance) &&
+            NearlyEqual(lhs.y, rhs.y, tolerance) &&
+            NearlyEqual(lhs.z, rhs.z, tolerance);
+    }
+
+    bool CheckCascadeTexelStability(
+        const Math::Camera& viewCamera,
+        const Render::DirectionalShadowCascadeRange& range,
+        const Math::Vector3& lightDirection,
+        std::uint32_t shadowResolution,
+        std::size_t cascadeIndex
+    )
+    {
+        std::string error;
+        Math::CameraDesc baseShadowDesc{};
+
+        if (!Render::BuildDirectionalShadowCascadeCameraDesc(
+            viewCamera,
+            lightDirection,
+            range.nearDistance,
+            range.farDistance,
+            shadowResolution,
+            baseShadowDesc,
+            error
+        ))
+        {
+            std::cerr << error << '\n';
+            return Check(false, "Base cascade fitting should succeed.");
+        }
+
+        auto baseShadowCamera =
+            Math::Camera::Create(baseShadowDesc, error);
+
+        if (!Check(
+            baseShadowCamera.has_value(),
+            "Base fitted cascade camera should be valid."
+        ))
+        {
+            std::cerr << error << '\n';
+            return false;
+        }
+
+        const float worldUnitsPerTexel =
+            baseShadowDesc.orthographicWidth /
+            static_cast<float>(shadowResolution);
+
+        if (!Check(
+            std::isfinite(worldUnitsPerTexel) &&
+                worldUnitsPerTexel > 0.0F,
+            "Cascade world-units-per-texel should be positive."
+        ))
+        {
+            return false;
+        }
+
+        const std::array<Math::Vector3, 2> lightAxes{
+            baseShadowCamera->GetRight(),
+            baseShadowCamera->GetUp()
+        };
+
+        const std::array<const char*, 2> axisNames{
+            "light-right",
+            "light-up"
+        };
+
+        const Math::Vector3 sliceCenter =
+            viewCamera.GetPosition() +
+            viewCamera.GetForward() *
+                ((range.nearDistance + range.farDistance) * 0.5F);
+
+        for (std::size_t axisIndex = 0U;
+             axisIndex < lightAxes.size();
+             ++axisIndex)
+        {
+            const Math::Vector3& axis = lightAxes[axisIndex];
+            const Math::Vector3& perpendicularAxis =
+                lightAxes[1U - axisIndex];
+
+            const float centerCoordinate =
+                Math::Dot(sliceCenter, axis);
+
+            const float snappedCoordinate =
+                std::round(
+                    centerCoordinate / worldUnitsPerTexel
+                ) * worldUnitsPerTexel;
+
+            const float snapResidual =
+                centerCoordinate - snappedCoordinate;
+
+            // Move toward the current snapped position so this
+            // sub-texel movement cannot cross a snapping boundary.
+            const float movementDirection =
+                snapResidual > 0.0F ? -1.0F : 1.0F;
+
+            const float subTexelDistance =
+                worldUnitsPerTexel * 0.20F;
+
+            Math::CameraDesc subTexelViewDesc =
+                viewCamera.GetDesc();
+
+            subTexelViewDesc.transform.position =
+                subTexelViewDesc.transform.position +
+                axis * (movementDirection * subTexelDistance);
+
+            auto subTexelViewCamera =
+                Math::Camera::Create(subTexelViewDesc, error);
+
+            if (!Check(
+                subTexelViewCamera.has_value(),
+                "Sub-texel translated view camera should be valid."
+            ))
+            {
+                std::cerr << error << '\n';
+                return false;
+            }
+
+            Math::CameraDesc subTexelShadowDesc{};
+
+            if (!Check(
+                Render::BuildDirectionalShadowCascadeCameraDesc(
+                    *subTexelViewCamera,
+                    lightDirection,
+                    range.nearDistance,
+                    range.farDistance,
+                    shadowResolution,
+                    subTexelShadowDesc,
+                    error
+                ),
+                "Sub-texel cascade fitting should succeed."
+            ))
+            {
+                std::cerr << error << '\n';
+                return false;
+            }
+
+            if (!Check(
+                NearlyEqualVector(
+                    baseShadowDesc.transform.position,
+                    subTexelShadowDesc.transform.position
+                ) &&
+                NearlyEqual(
+                    baseShadowDesc.orthographicWidth,
+                    subTexelShadowDesc.orthographicWidth
+                ) &&
+                NearlyEqual(
+                    baseShadowDesc.orthographicHeight,
+                    subTexelShadowDesc.orthographicHeight
+                ),
+                "Sub-texel camera motion should leave the fitted cascade unchanged."
+            ))
+            {
+                std::cerr
+                    << "[INFO] Cascade " << cascadeIndex
+                    << ", " << axisNames[axisIndex]
+                    << ", sub-texel movement: " << subTexelDistance
+                    << " world units.\n";
+                return false;
+            }
+
+            // Starting from the stable sub-texel position makes the
+            // expected one-texel step independent of initial grid phase.
+            Math::CameraDesc oneTexelViewDesc =
+                subTexelViewCamera->GetDesc();
+
+            oneTexelViewDesc.transform.position =
+                oneTexelViewDesc.transform.position +
+                axis * worldUnitsPerTexel;
+
+            auto oneTexelViewCamera =
+                Math::Camera::Create(oneTexelViewDesc, error);
+
+            if (!Check(
+                oneTexelViewCamera.has_value(),
+                "One-texel translated view camera should be valid."
+            ))
+            {
+                std::cerr << error << '\n';
+                return false;
+            }
+
+            Math::CameraDesc oneTexelShadowDesc{};
+
+            if (!Check(
+                Render::BuildDirectionalShadowCascadeCameraDesc(
+                    *oneTexelViewCamera,
+                    lightDirection,
+                    range.nearDistance,
+                    range.farDistance,
+                    shadowResolution,
+                    oneTexelShadowDesc,
+                    error
+                ),
+                "One-texel cascade fitting should succeed."
+            ))
+            {
+                std::cerr << error << '\n';
+                return false;
+            }
+
+            const Math::Vector3 fittedCameraDelta =
+                oneTexelShadowDesc.transform.position -
+                subTexelShadowDesc.transform.position;
+
+            const float measuredAxisMovement =
+                Math::Dot(fittedCameraDelta, axis);
+
+            const float measuredPerpendicularMovement =
+                Math::Dot(fittedCameraDelta, perpendicularAxis);
+
+            const float measuredLightDepthMovement =
+                Math::Dot(fittedCameraDelta, lightDirection);
+
+            constexpr float texelMovementTolerance = 2.0e-4F;
+
+            if (!Check(
+                NearlyEqual(
+                    measuredAxisMovement,
+                    worldUnitsPerTexel,
+                    texelMovementTolerance
+                ) &&
+                NearlyEqual(
+                    measuredPerpendicularMovement,
+                    0.0F,
+                    texelMovementTolerance
+                ) &&
+                NearlyEqual(
+                    measuredLightDepthMovement,
+                    0.0F,
+                    texelMovementTolerance
+                ) &&
+                NearlyEqual(
+                    oneTexelShadowDesc.orthographicWidth,
+                    baseShadowDesc.orthographicWidth
+                ) &&
+                NearlyEqual(
+                    oneTexelShadowDesc.orthographicHeight,
+                    baseShadowDesc.orthographicHeight
+                ),
+                "One-texel camera movement should shift the fitted projection by exactly one texel."
+            ))
+            {
+                std::cerr
+                    << "[INFO] Cascade " << cascadeIndex
+                    << ", " << axisNames[axisIndex]
+                    << ": expected=" << worldUnitsPerTexel
+                    << ", measured=" << measuredAxisMovement
+                    << ", perpendicular=" << measuredPerpendicularMovement
+                    << ", light-depth=" << measuredLightDepthMovement
+                    << '\n';
+                return false;
+            }
+        }
+
+        std::cout
+            << "[PASS] Cascade " << cascadeIndex
+            << " remains stable under sub-texel movement and shifts exactly "
+            << "one texel along both light-space axes.\n";
+
+        return true;
+    }
 }
 
 int main()
@@ -426,6 +693,23 @@ int main()
             range,
             lightDirection,
             1024U
+        ))
+        {
+            return EXIT_FAILURE;
+        }
+    }
+
+    // Verify temporal stability of all fitted cascade projections.
+    for (std::size_t cascadeIndex = 0U;
+         cascadeIndex < ranges.size();
+         ++cascadeIndex)
+    {
+        if (!CheckCascadeTexelStability(
+            *viewCamera,
+            ranges[cascadeIndex],
+            lightDirection,
+            1024U,
+            cascadeIndex
         ))
         {
             return EXIT_FAILURE;

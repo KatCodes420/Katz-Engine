@@ -2177,6 +2177,413 @@ int main()
     std::cout
         << "[PASS] All three fitted directional cascade cameras render and sample real shadows.\n";
 
+    // Verify real shadow stability while the view camera moves by less than
+    // one shadow-map texel. The world-space caster and receiver stay fixed.
+    for (std::size_t cascade = 0U;
+         cascade < Katz::Render::DirectionalShadowCascadeCount;
+         ++cascade)
+    {
+        const auto& range = fittedCascadeRanges[cascade];
+        const auto& baseCascadeCamera = *fittedDirectionalCameras[cascade];
+        const auto& baseCascadeDesc = fittedDirectionalCameraDescs[cascade];
+
+        const float receiverViewDepth =
+            (range.nearDistance + range.farDistance) * 0.5F;
+        const Katz::Math::Vector3 receiverPosition =
+            fittedViewCamera->GetPosition() +
+            fittedViewCamera->GetForward() * receiverViewDepth;
+
+        // Enlarge the fixed receiver so the center output pixel remains
+        // over its surface as the view camera moves.
+        Katz::Math::Transform3D stableReceiverTransform{};
+        stableReceiverTransform.position = {
+            receiverPosition.x,
+            receiverPosition.y,
+            receiverPosition.z - 0.5F
+        };
+        stableReceiverTransform.scale = {4.0F, 4.0F, 1.0F};
+
+        Katz::Render::ObjectUniformData stableReceiverObjectData{};
+        stableReceiverObjectData.model =
+            stableReceiverTransform.GetMatrix().Data();
+        sceneObjectData = stableReceiverObjectData;
+        sceneCameraData = fittedReceiverCameraData;
+
+        REQUIRE_OPERATION(
+            renderProductionScene(),
+            "Stationary cascade receiver should render before camera movement."
+        );
+        REQUIRE(
+            checkPixel(
+                cascadeTestCenterX,
+                cascadeTestCenterY,
+                {0U, 0U, 0U, 255U},
+                12U,
+                std::string("Stationary receiver baseline, cascade ") +
+                    std::to_string(cascade)
+            ),
+            "The fixed receiver should be shadowed before camera movement."
+        );
+
+        const float worldUnitsPerTexel =
+            baseCascadeDesc.orthographicWidth /
+            static_cast<float>(mapExtent);
+        const Katz::Math::Vector3 sliceCenter =
+            fittedViewCamera->GetPosition() +
+            fittedViewCamera->GetForward() * receiverViewDepth;
+
+        const std::array<Katz::Math::Vector3, 2U> lightAxes{
+            baseCascadeCamera.GetRight(),
+            baseCascadeCamera.GetUp()
+        };
+        constexpr std::array<const char*, 2U> lightAxisNames{
+            "light-right", "light-up"
+        };
+
+        for (std::size_t axisIndex = 0U;
+             axisIndex < lightAxes.size();
+             ++axisIndex)
+        {
+            const Katz::Math::Vector3& lightAxis = lightAxes[axisIndex];
+            const float centerCoordinate =
+                Katz::Math::Dot(sliceCenter, lightAxis);
+            const float snappedCoordinate =
+                std::round(centerCoordinate / worldUnitsPerTexel) *
+                worldUnitsPerTexel;
+            const float snapResidual =
+                centerCoordinate - snappedCoordinate;
+
+            // Move toward the snapped coordinate to stay inside its snap cell.
+            const float movementDirection =
+                snapResidual > 0.0F ? -1.0F : 1.0F;
+            const float movementDistance = worldUnitsPerTexel * 0.20F;
+
+            Katz::Math::CameraDesc movedViewCameraDesc =
+                fittedViewCameraDesc;
+            movedViewCameraDesc.transform.position =
+                movedViewCameraDesc.transform.position +
+                lightAxis * (movementDirection * movementDistance);
+
+            const auto movedViewCamera = Katz::Math::Camera::Create(
+                movedViewCameraDesc,
+                error
+            );
+            REQUIRE(
+                movedViewCamera.has_value(),
+                "Sub-texel translated perspective camera should be valid."
+            );
+
+            Katz::Math::CameraDesc movedCascadeDesc{};
+            REQUIRE_OPERATION(
+                Katz::Render::BuildDirectionalShadowCascadeCameraDesc(
+                    *movedViewCamera,
+                    fittedCascadeLightDirection,
+                    range.nearDistance,
+                    range.farDistance,
+                    mapExtent,
+                    movedCascadeDesc,
+                    error
+                ),
+                "Sub-texel moved view should produce a valid fitted cascade."
+            );
+
+            const Katz::Math::Vector3 fittedCameraDelta =
+                movedCascadeDesc.transform.position -
+                baseCascadeDesc.transform.position;
+            REQUIRE(
+                Katz::Math::LengthSquared(fittedCameraDelta) <= 1.0e-8F &&
+                std::abs(
+                    movedCascadeDesc.orthographicWidth -
+                    baseCascadeDesc.orthographicWidth
+                ) <= 1.0e-5F &&
+                std::abs(
+                    movedCascadeDesc.orthographicHeight -
+                    baseCascadeDesc.orthographicHeight
+                ) <= 1.0e-5F,
+                "Sub-texel camera movement should preserve the fitted shadow camera."
+            );
+
+            Katz::Render::CameraUniformData movedReceiverCameraData{};
+            REQUIRE_OPERATION(
+                Katz::Render::BuildCameraUniformData(
+                    *movedViewCamera,
+                    movedReceiverCameraData,
+                    error
+                ),
+                "Sub-texel moved receiver camera uniforms should build."
+            );
+
+            // The world-space caster, receiver, shadow matrix and depth map
+            // are unchanged. Only the view camera moves before scene sampling.
+            sceneCameraData = movedReceiverCameraData;
+            sceneObjectData = stableReceiverObjectData;
+
+            REQUIRE_OPERATION(
+                renderProductionScene(),
+                "Stationary receiver should render after sub-texel camera movement."
+            );
+            REQUIRE(
+                checkPixel(
+                    cascadeTestCenterX,
+                    cascadeTestCenterY,
+                    {0U, 0U, 0U, 255U},
+                    12U,
+                    std::string("Stationary receiver after ") +
+                        lightAxisNames[axisIndex] + " movement, cascade " +
+                        std::to_string(cascade)
+                ),
+                "Sub-texel view movement should not make a stationary shadow disappear."
+            );
+
+            std::cout
+                << "[PASS] Stationary cascade " << cascade
+                << " shadow remains stable after " << lightAxisNames[axisIndex]
+                << " camera movement of " << movementDistance
+                << " world units (0.20 texel).\n";
+
+            // Move a further full texel from the stable sub-texel position.
+            // This should advance the fitted shadow projection by exactly
+            // one texel while the world-space caster and receiver stay fixed.
+            Katz::Math::CameraDesc oneTexelViewDesc = movedViewCameraDesc;
+            oneTexelViewDesc.transform.position =
+                oneTexelViewDesc.transform.position +
+                lightAxis * worldUnitsPerTexel;
+
+            const auto oneTexelViewCamera = Katz::Math::Camera::Create(
+                oneTexelViewDesc,
+                error
+            );
+            REQUIRE(
+                oneTexelViewCamera.has_value(),
+                "One-texel translated view camera should be valid."
+            );
+
+            Katz::Math::CameraDesc oneTexelCascadeDesc{};
+            REQUIRE_OPERATION(
+                Katz::Render::BuildDirectionalShadowCascadeCameraDesc(
+                    *oneTexelViewCamera,
+                    fittedCascadeLightDirection,
+                    range.nearDistance,
+                    range.farDistance,
+                    mapExtent,
+                    oneTexelCascadeDesc,
+                    error
+                ),
+                "One-texel moved view should produce a valid fitted cascade."
+            );
+
+            const Katz::Math::Vector3 oneTexelCameraDelta =
+                oneTexelCascadeDesc.transform.position -
+                baseCascadeDesc.transform.position;
+            const Katz::Math::Vector3& perpendicularAxis =
+                lightAxes[1U - axisIndex];
+
+            const float measuredTexelShift =
+                Katz::Math::Dot(oneTexelCameraDelta, lightAxis);
+            const float perpendicularShift =
+                Katz::Math::Dot(oneTexelCameraDelta, perpendicularAxis);
+            const float lightDepthShift =
+                Katz::Math::Dot(
+                    oneTexelCameraDelta,
+                    fittedCascadeLightDirection
+                );
+
+            constexpr float texelShiftTolerance = 2.0e-4F;
+            REQUIRE(
+                std::abs(measuredTexelShift - worldUnitsPerTexel) <=
+                    texelShiftTolerance &&
+                std::abs(perpendicularShift) <= texelShiftTolerance &&
+                std::abs(lightDepthShift) <= texelShiftTolerance &&
+                std::abs(
+                    oneTexelCascadeDesc.orthographicWidth -
+                    baseCascadeDesc.orthographicWidth
+                ) <= texelShiftTolerance &&
+                std::abs(
+                    oneTexelCascadeDesc.orthographicHeight -
+                    baseCascadeDesc.orthographicHeight
+                ) <= texelShiftTolerance,
+                "One-texel view movement should shift the fitted projection by exactly one light-space texel."
+            );
+
+            const auto oneTexelCascadeCamera = Katz::Math::Camera::Create(
+                oneTexelCascadeDesc,
+                error
+            );
+            REQUIRE(
+                oneTexelCascadeCamera.has_value(),
+                "One-texel fitted cascade camera should be valid."
+            );
+
+            // Recreate the same world-space caster used by the base fitted
+            // cascade. Its transform does not depend on camera position.
+            const float casterHalfExtent = worldUnitsPerTexel * 3.0F;
+            const float casterScale = casterHalfExtent / 0.18F;
+            const float casterLightOffset =
+                baseCascadeDesc.farPlane * 0.01F;
+
+            Katz::Math::Transform3D stableCasterTransform{};
+            stableCasterTransform.position =
+                receiverPosition +
+                fittedCascadeLightDirection * casterLightOffset;
+            stableCasterTransform.scale = {
+                casterScale,
+                casterScale,
+                1.0F
+            };
+
+            Katz::Render::ObjectUniformData stableCasterObjectData{};
+            stableCasterObjectData.model =
+                stableCasterTransform.GetMatrix().Data();
+
+            // Render the same caster into the selected cascade using the
+            // supplied fitted camera. This is used for both the shifted map
+            // and restoration of the original map.
+            const auto renderCascadeCasterWithCamera = [&](
+                const Katz::Math::Camera& shadowCamera
+            ) -> bool
+            {
+                Katz::Render::CameraUniformData casterCameraData{};
+
+                if (!Katz::Render::BuildCameraUniformData(
+                        shadowCamera,
+                        casterCameraData,
+                        error
+                    ))
+                {
+                    return false;
+                }
+
+                if (!device.WriteBuffer(
+                        sceneCameraBuffer.handle,
+                        0U,
+                        std::as_bytes(std::span{&casterCameraData, 1U}),
+                        error
+                    ) ||
+                    !device.WriteBuffer(
+                        sceneObjectBuffer.handle,
+                        0U,
+                        std::as_bytes(std::span{&stableCasterObjectData, 1U}),
+                        error
+                    ))
+                {
+                    return false;
+                }
+
+                if (!device.BeginFrame(error))
+                {
+                    return false;
+                }
+
+                const bool drawOk =
+                    device.BindRenderTarget(depthTargets[6U + cascade], error) &&
+                    device.SetViewport(mapViewport, error) &&
+                    device.SetScissor(mapScissor, error) &&
+                    device.ClearColor({0.0F, 0.0F, 0.0F, 1.0F}, error) &&
+                    device.ClearDepth(1.0F, error) &&
+                    device.BindGraphicsPipeline(shadowCasterPipeline.handle, error) &&
+                    device.BindDescriptorSet(0U, sceneCameraSet.handle, error) &&
+                    device.BindDescriptorSet(1U, sceneObjectSet.handle, error) &&
+                    device.BindVertexBuffer(shadowCasterBuffer.handle, 0U, error) &&
+                    device.Draw(6U, 1U, 0U, 0U, error);
+
+                if (!drawOk)
+                {
+                    std::string abortError;
+                    device.AbortFrame(abortError);
+                    if (!abortError.empty())
+                    {
+                        error += " " + abortError;
+                    }
+                    return false;
+                }
+
+                return device.EndFrame(error);
+            };
+
+            // Update the production shader's matrix before sampling the
+            // newly rendered shadow map.
+            sceneShadowData.directionalLightViewProjection[cascade] =
+                oneTexelCascadeCamera->GetViewProjectionMatrix().Data();
+
+            REQUIRE_OPERATION(
+                device.WriteBuffer(
+                    sceneShadowBuffer.handle,
+                    0U,
+                    std::as_bytes(std::span{&sceneShadowData, 1U}),
+                    error
+                ),
+                "One-texel shifted cascade matrix should upload."
+            );
+
+            REQUIRE_OPERATION(
+                renderCascadeCasterWithCamera(*oneTexelCascadeCamera),
+                "Stationary caster should render into the one-texel shifted cascade."
+            );
+
+            Katz::Render::CameraUniformData oneTexelReceiverCameraData{};
+
+            REQUIRE_OPERATION(
+                Katz::Render::BuildCameraUniformData(
+                    *oneTexelViewCamera,
+                    oneTexelReceiverCameraData,
+                    error
+                ),
+                "One-texel moved receiver camera uniforms should build."
+            );
+
+            sceneCameraData = oneTexelReceiverCameraData;
+            sceneObjectData = stableReceiverObjectData;
+
+            REQUIRE_OPERATION(
+                renderProductionScene(),
+                "Stationary receiver should render after one-texel camera movement."
+            );
+
+            REQUIRE(
+                checkPixel(
+                    cascadeTestCenterX,
+                    cascadeTestCenterY,
+                    {0U, 0U, 0U, 255U},
+                    12U,
+                    std::string("Stationary receiver after one-texel ") +
+                        lightAxisNames[axisIndex] + " movement, cascade " +
+                        std::to_string(cascade)
+                ),
+                "Rerendering the cascade after one-texel camera movement should preserve the stationary shadow."
+            );
+
+            std::cout
+                << "[PASS] Stationary cascade " << cascade
+                << " shadow remains stable after one-texel "
+                << lightAxisNames[axisIndex]
+                << " movement (measured shift "
+                << measuredTexelShift << " world units).\n";
+
+            // Restore the original fitted matrix and depth map so the next
+            // axis and the subsequent frustum-edge tests use the base setup.
+            sceneShadowData.directionalLightViewProjection[cascade] =
+                baseCascadeCamera.GetViewProjectionMatrix().Data();
+
+            REQUIRE_OPERATION(
+                device.WriteBuffer(
+                    sceneShadowBuffer.handle,
+                    0U,
+                    std::as_bytes(std::span{&sceneShadowData, 1U}),
+                    error
+                ),
+                "Original fitted cascade matrix should be restored."
+            );
+
+            REQUIRE_OPERATION(
+                renderCascadeCasterWithCamera(baseCascadeCamera),
+                "Original fitted cascade caster map should be restored."
+            );
+
+            sceneCameraData = fittedReceiverCameraData;
+            sceneObjectData = stableReceiverObjectData;
+        }
+    }
+
     // Verify that the real fitted shadow-map frusta reject receivers
     // beyond their horizontal and vertical projection boundaries.
     // Move the scene camera and receiver together so the tested receiver
