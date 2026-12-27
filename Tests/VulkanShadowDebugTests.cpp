@@ -2935,6 +2935,141 @@ int main()
     std::cout
         << "[PASS] Caster movement toward and away from the directional light preserves correct shadow depth ordering in all three cascades.\n";
 
+    // Move the receiver through a stationary caster's shadow. Translate the
+    // view camera by the same amount so the receiver remains at the center
+    // output pixel. The caster, light, shadow camera, and depth map do not move.
+    constexpr std::array<float, 7U> movingReceiverOffsetMultipliers{
+        -3.0F, -2.0F, -1.0F, 0.0F, 1.0F, 2.0F, 3.0F
+    };
+
+    constexpr unsigned int movingReceiverDarkThreshold = 20U;
+    constexpr unsigned int movingReceiverLitThreshold = 235U;
+
+    for (std::size_t cascade = 0U;
+         cascade < Katz::Render::DirectionalShadowCascadeCount;
+         ++cascade)
+    {
+        const auto& baseCascadeCamera =
+            *fittedDirectionalCameras[cascade];
+        const auto& baseCascadeDesc =
+            fittedDirectionalCameraDescs[cascade];
+        const Katz::Math::Vector3 receiverPosition =
+            stationaryRotationReceiverPositions[cascade];
+
+        const float casterHalfExtent =
+            (baseCascadeDesc.orthographicWidth /
+                static_cast<float>(mapExtent)) * 3.0F;
+
+        Katz::Math::Transform3D movingReceiverTransform{};
+        Katz::Render::ObjectUniformData movingReceiverObject{};
+
+        std::array<unsigned int, movingReceiverOffsetMultipliers.size()>
+            measuredReceiverBrightness{};
+
+        for (std::size_t sample = 0U;
+             sample < movingReceiverOffsetMultipliers.size();
+             ++sample)
+        {
+            const float lateralOffset =
+                movingReceiverOffsetMultipliers[sample] *
+                casterHalfExtent;
+
+            const Katz::Math::Vector3 receiverOffset =
+                baseCascadeCamera.GetRight() * lateralOffset;
+
+            Katz::Math::CameraDesc movedViewCameraDesc =
+                fittedViewCameraDesc;
+            movedViewCameraDesc.transform.position =
+                movedViewCameraDesc.transform.position + receiverOffset;
+
+            const auto movedViewCamera = Katz::Math::Camera::Create(
+                movedViewCameraDesc,
+                error
+            );
+
+            REQUIRE(
+                movedViewCamera.has_value(),
+                "Translated receiver view camera should be valid."
+            );
+
+            Katz::Render::CameraUniformData movedCameraData{};
+
+            REQUIRE_OPERATION(
+                Katz::Render::BuildCameraUniformData(
+                    *movedViewCamera,
+                    movedCameraData,
+                    error
+                ),
+                "Translated receiver camera uniforms should build."
+            );
+
+            movingReceiverTransform.position = {
+                receiverPosition.x + receiverOffset.x,
+                receiverPosition.y + receiverOffset.y,
+                receiverPosition.z + receiverOffset.z - 0.5F
+            };
+
+            movingReceiverObject.model =
+                movingReceiverTransform.GetMatrix().Data();
+
+            sceneCameraData = movedCameraData;
+            sceneObjectData = movingReceiverObject;
+
+            // Deliberately do not render or clear the shadow map here:
+            // the stationary caster's depth map must remain unchanged.
+            REQUIRE_OPERATION(
+                renderProductionScene(),
+                "Moving receiver should render against the stationary caster map."
+            );
+
+            measuredReceiverBrightness[sample] =
+                std::to_integer<unsigned int>(
+                    pixels[pixelOffset(
+                        cascadeTestCenterX,
+                        cascadeTestCenterY
+                    )]
+                );
+        }
+
+        REQUIRE(
+            measuredReceiverBrightness[3U] <= movingReceiverDarkThreshold,
+            "Receiver directly beneath the stationary caster should be shadowed."
+        );
+
+        REQUIRE(
+            measuredReceiverBrightness[0U] >= movingReceiverLitThreshold &&
+            measuredReceiverBrightness[1U] >= movingReceiverLitThreshold &&
+            measuredReceiverBrightness[5U] >= movingReceiverLitThreshold &&
+            measuredReceiverBrightness[6U] >= movingReceiverLitThreshold,
+            "Receiver moved outside the stationary caster shadow should be lit."
+        );
+
+        REQUIRE(
+            measuredReceiverBrightness[2U] > movingReceiverDarkThreshold &&
+            measuredReceiverBrightness[2U] < movingReceiverLitThreshold &&
+            measuredReceiverBrightness[4U] > movingReceiverDarkThreshold &&
+            measuredReceiverBrightness[4U] < movingReceiverLitThreshold,
+            "Intermediate receiver positions should show partial PCF shadowing."
+        );
+
+        std::cout
+            << "[PASS] Moving receiver crosses stationary cascade "
+            << cascade
+            << " shadow. Center-pixel profile:";
+
+        for (const unsigned int brightness : measuredReceiverBrightness)
+        {
+            std::cout << " " << brightness;
+        }
+
+        std::cout << ".\n";
+    }
+
+    sceneCameraData = fittedReceiverCameraData;
+
+    std::cout
+        << "[PASS] Moving receivers cross stationary caster shadows in all three cascades without modifying shadow maps.\n";
+
     std::cout
         << "[PASS] Moving directional casters cross all three stationary receivers and restore their baseline maps.\n";
 
