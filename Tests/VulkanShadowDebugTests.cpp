@@ -1855,6 +1855,178 @@ int main()
             << viewDepth << ".\n";
     }
 
+    // Sweep both production cascade blend bands while keeping the receiver
+    // fixed in world space. Compare actual Vulkan pixel brightness against
+    // the smoothstep visibility expected from the production shader.
+    const float savedCascadeBlendFraction =
+        sceneShadowData.directionalCascadeSplits[3];
+
+    sceneShadowData.directionalCascadeSplits[3] =
+        Katz::Render::DirectionalShadowCascadeBlendFraction;
+
+    REQUIRE_OPERATION(
+        device.WriteBuffer(
+            sceneShadowBuffer.handle,
+            0U,
+            std::as_bytes(std::span{&sceneShadowData, 1U}),
+            error
+        ),
+        "Production cascade blend fraction should be uploaded."
+    );
+
+    constexpr std::array<float, 2U> cascadeTransitionSplits{
+        12.0F, 36.0F
+    };
+    constexpr std::array<const char*, 2U> cascadeTransitionLabels{
+        "first", "second"
+    };
+    constexpr std::size_t cascadeTransitionSampleCount = 9U;
+    constexpr unsigned int cascadeTransitionBrightnessTolerance = 8U;
+
+    for (std::size_t transition = 0U;
+         transition < cascadeTransitionSplits.size();
+         ++transition)
+    {
+        const float splitDistance = cascadeTransitionSplits[transition];
+        const float blendWidth =
+            splitDistance *
+            Katz::Render::DirectionalShadowCascadeBlendFraction;
+        const float blendStart = splitDistance - blendWidth;
+        const float blendEnd = splitDistance + blendWidth;
+        const std::size_t nearCascade = transition;
+        const std::size_t farCascade = transition + 1U;
+
+        for (std::size_t direction = 0U; direction < 2U; ++direction)
+        {
+            // First sweep: near shadow to far lit.
+            // Second sweep: near lit to far shadow.
+            const bool nearIsShadowed = direction == 0U;
+            const float nearDepth = nearIsShadowed ? 0.0F : 1.0F;
+            const float farDepth = nearIsShadowed ? 1.0F : 0.0F;
+
+            for (std::size_t cascade = 0U; cascade < 3U; ++cascade)
+            {
+                REQUIRE_OPERATION(
+                    clearDirectionalCascade(cascade, 1.0F),
+                    "Cascade transition sweep maps should initialize as lit."
+                );
+            }
+
+            REQUIRE_OPERATION(
+                clearDirectionalCascade(nearCascade, nearDepth),
+                "Near cascade should receive its transition sweep depth."
+            );
+            REQUIRE_OPERATION(
+                clearDirectionalCascade(farCascade, farDepth),
+                "Far cascade should receive its transition sweep depth."
+            );
+
+            unsigned int previousBrightness = 0U;
+
+            for (std::size_t sample = 0U;
+                 sample < cascadeTransitionSampleCount;
+                 ++sample)
+            {
+                const float sampleFraction =
+                    static_cast<float>(sample) /
+                    static_cast<float>(cascadeTransitionSampleCount - 1U);
+
+                const float viewDepth =
+                    blendStart + (blendEnd - blendStart) * sampleFraction;
+
+                REQUIRE_OPERATION(
+                    setCascadeTestViewDepth(viewDepth),
+                    "Camera should move to the requested cascade blend sample."
+                );
+
+                REQUIRE_OPERATION(
+                    renderProductionScene(),
+                    "Production scene should render a cascade transition sample."
+                );
+
+                const unsigned int actualBrightness =
+                    std::to_integer<unsigned int>(
+                        pixels[pixelOffset(
+                            cascadeTestCenterX,
+                            cascadeTestCenterY
+                        )]
+                    );
+
+                // GLSL smoothstep: t*t*(3 - 2*t).
+                const float smoothBlend =
+                    sampleFraction * sampleFraction *
+                    (3.0F - 2.0F * sampleFraction);
+
+                const float expectedVisibility = nearIsShadowed
+                    ? smoothBlend
+                    : 1.0F - smoothBlend;
+
+                const unsigned int expectedBrightness =
+                    static_cast<unsigned int>(
+                        std::lround(expectedVisibility * 255.0F)
+                    );
+
+                const unsigned int brightnessDifference =
+                    actualBrightness > expectedBrightness
+                    ? actualBrightness - expectedBrightness
+                    : expectedBrightness - actualBrightness;
+
+                const std::string sampleDescription =
+                    std::string(cascadeTransitionLabels[transition]) +
+                    " cascade transition, " +
+                    (nearIsShadowed ? "shadow-to-lit" : "lit-to-shadow") +
+                    ", sample " + std::to_string(sample) +
+                    ", depth " + std::to_string(viewDepth);
+
+                REQUIRE(
+                    brightnessDifference <=
+                        cascadeTransitionBrightnessTolerance,
+                    sampleDescription +
+                        ": rendered brightness should match smoothstep. "
+                        "Expected " + std::to_string(expectedBrightness) +
+                        ", received " + std::to_string(actualBrightness) + "."
+                );
+
+                if (sample > 0U)
+                {
+                    const bool monotonic = nearIsShadowed
+                        ? actualBrightness >= previousBrightness
+                        : actualBrightness <= previousBrightness;
+
+                    REQUIRE(
+                        monotonic,
+                        sampleDescription +
+                            ": cascade transition brightness should be monotonic."
+                    );
+                }
+
+                previousBrightness = actualBrightness;
+            }
+
+            std::cout
+                << "[PASS] "
+                << cascadeTransitionLabels[transition]
+                << " cascade transition "
+                << (nearIsShadowed ? "shadow-to-lit" : "lit-to-shadow")
+                << " follows the expected smoothstep profile across "
+                << cascadeTransitionSampleCount << " samples.\n";
+        }
+    }
+
+    // Restore the original blend fraction and camera used by later tests.
+    sceneShadowData.directionalCascadeSplits[3] =
+        savedCascadeBlendFraction;
+
+    REQUIRE_OPERATION(
+        device.WriteBuffer(
+            sceneShadowBuffer.handle,
+            0U,
+            std::as_bytes(std::span{&sceneShadowData, 1U}),
+            error
+        ),
+        "Original cascade blend fraction should be restored."
+    );
+
     // Restore the original camera used by the remaining shadow tests.
     sceneCameraData = defaultCascadeTestCameraData;
 
