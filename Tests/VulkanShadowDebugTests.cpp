@@ -2349,6 +2349,311 @@ int main()
     std::cout
         << "[PASS] All three fitted directional cascade cameras render and sample real shadows.\n";
 
+    // Rotate the directional light while keeping each caster and receiver
+    // fixed in world space. Refit and rerender every cascade for each angle.
+    struct DirectionalLightRotationCase final
+    {
+        const char* label;
+        Katz::Math::Vector3 direction;
+    };
+
+    constexpr std::array<DirectionalLightRotationCase, 5U>
+        directionalLightRotationCases{{
+            {"baseline", { 0.0000000F,  0.0000000F, 0.9659258F}},
+            {"yaw +15 degrees", { 0.2588190F,  0.0000000F, 0.9659258F}},
+            {"yaw -15 degrees", {-0.2588190F,  0.0000000F, 0.9659258F}},
+            {"pitch +15 degrees", { 0.0000000F,  0.2588190F, 0.9659258F}},
+            {"pitch -15 degrees", { 0.0000000F, -0.2588190F, 0.9659258F}}
+        }};
+
+    // Keep the original caster positions and sizes fixed for the whole
+    // sweep. Only the light direction and fitted shadow cameras change.
+    std::array<
+        Katz::Render::ObjectUniformData,
+        Katz::Render::DirectionalShadowCascadeCount
+    > stationaryRotationCasterObjects{};
+
+    std::array<
+        Katz::Math::Vector3,
+        Katz::Render::DirectionalShadowCascadeCount
+    > stationaryRotationReceiverPositions{};
+
+    for (std::size_t cascade = 0U;
+         cascade < Katz::Render::DirectionalShadowCascadeCount;
+         ++cascade)
+    {
+        const auto& range = fittedCascadeRanges[cascade];
+        const float receiverViewDepth =
+            (range.nearDistance + range.farDistance) * 0.5F;
+
+        const Katz::Math::Vector3 receiverPosition =
+            fittedViewCamera->GetPosition() +
+            fittedViewCamera->GetForward() * receiverViewDepth;
+
+        stationaryRotationReceiverPositions[cascade] =
+            receiverPosition;
+
+        const auto& baseCascadeDesc =
+            fittedDirectionalCameraDescs[cascade];
+
+        const float worldUnitsPerTexel =
+            baseCascadeDesc.orthographicWidth /
+            static_cast<float>(mapExtent);
+        const float casterHalfExtent = worldUnitsPerTexel * 3.0F;
+        const float casterScale = casterHalfExtent / 0.18F;
+        const float casterLightOffset =
+            baseCascadeDesc.farPlane * 0.01F;
+
+        Katz::Math::Transform3D stationaryCasterTransform{};
+        stationaryCasterTransform.position =
+            receiverPosition +
+            fittedCascadeLightDirection * casterLightOffset;
+        stationaryCasterTransform.scale = {
+            casterScale,
+            casterScale,
+            1.0F
+        };
+
+        stationaryRotationCasterObjects[cascade].model =
+            stationaryCasterTransform.GetMatrix().Data();
+    }
+
+    // Render one fixed caster into a selected directional cascade.
+    const auto renderStationaryDirectionalCaster = [&](
+        std::size_t cascade,
+        const Katz::Math::Camera& shadowCamera
+    ) -> bool
+    {
+        Katz::Render::CameraUniformData casterCameraData{};
+
+        if (!Katz::Render::BuildCameraUniformData(
+                shadowCamera,
+                casterCameraData,
+                error
+            ))
+        {
+            return false;
+        }
+
+        if (!device.WriteBuffer(
+                sceneCameraBuffer.handle,
+                0U,
+                std::as_bytes(std::span{&casterCameraData, 1U}),
+                error
+            ) ||
+            !device.WriteBuffer(
+                sceneObjectBuffer.handle,
+                0U,
+                std::as_bytes(std::span{
+                    &stationaryRotationCasterObjects[cascade], 1U
+                }),
+                error
+            ))
+        {
+            return false;
+        }
+
+        if (!device.BeginFrame(error))
+        {
+            return false;
+        }
+
+        const bool drawOk =
+            device.BindRenderTarget(depthTargets[6U + cascade], error) &&
+            device.SetViewport(mapViewport, error) &&
+            device.SetScissor(mapScissor, error) &&
+            device.ClearColor({0.0F, 0.0F, 0.0F, 1.0F}, error) &&
+            device.ClearDepth(1.0F, error) &&
+            device.BindGraphicsPipeline(shadowCasterPipeline.handle, error) &&
+            device.BindDescriptorSet(0U, sceneCameraSet.handle, error) &&
+            device.BindDescriptorSet(1U, sceneObjectSet.handle, error) &&
+            device.BindVertexBuffer(shadowCasterBuffer.handle, 0U, error) &&
+            device.Draw(6U, 1U, 0U, 0U, error);
+
+        if (!drawOk)
+        {
+            std::string abortError;
+            device.AbortFrame(abortError);
+
+            if (!abortError.empty())
+            {
+                error += " " + abortError;
+            }
+
+            return false;
+        }
+
+        return device.EndFrame(error);
+    };
+
+    sceneCameraData = fittedReceiverCameraData;
+
+    for (const DirectionalLightRotationCase& rotationCase :
+         directionalLightRotationCases)
+    {
+        const Katz::Math::Vector3 rotatedLightDirection =
+            Katz::Math::Normalize(rotationCase.direction);
+
+        sceneLightingData.lighting.lightDirection = {
+            rotatedLightDirection.x,
+            rotatedLightDirection.y,
+            rotatedLightDirection.z,
+            0.0F
+        };
+
+        REQUIRE_OPERATION(
+            device.WriteBuffer(
+                uniformBuffer.handle,
+                0U,
+                std::as_bytes(std::span{&sceneLightingData, 1U}),
+                error
+            ),
+            "Rotated directional-light settings should upload."
+        );
+
+        for (std::size_t cascade = 0U;
+             cascade < Katz::Render::DirectionalShadowCascadeCount;
+             ++cascade)
+        {
+            const auto& range = fittedCascadeRanges[cascade];
+
+            Katz::Math::CameraDesc rotatedCascadeDesc{};
+
+            REQUIRE_OPERATION(
+                Katz::Render::BuildDirectionalShadowCascadeCameraDesc(
+                    *fittedViewCamera,
+                    rotatedLightDirection,
+                    range.nearDistance,
+                    range.farDistance,
+                    mapExtent,
+                    rotatedCascadeDesc,
+                    error
+                ),
+                "Rotated directional light should produce a valid fitted cascade."
+            );
+
+            const auto rotatedCascadeCamera = Katz::Math::Camera::Create(
+                rotatedCascadeDesc,
+                error
+            );
+
+            REQUIRE(
+                rotatedCascadeCamera.has_value(),
+                "Rotated directional cascade camera should be valid."
+            );
+
+            sceneShadowData.directionalLightViewProjection[cascade] =
+                rotatedCascadeCamera->GetViewProjectionMatrix().Data();
+
+            REQUIRE_OPERATION(
+                device.WriteBuffer(
+                    sceneShadowBuffer.handle,
+                    0U,
+                    std::as_bytes(std::span{&sceneShadowData, 1U}),
+                    error
+                ),
+                "Rotated directional cascade matrix should upload."
+            );
+
+            REQUIRE_OPERATION(
+                renderStationaryDirectionalCaster(
+                    cascade,
+                    *rotatedCascadeCamera
+                ),
+                "Stationary caster should render with the rotated light."
+            );
+
+            Katz::Math::Transform3D stationaryReceiverTransform{};
+            stationaryReceiverTransform.position = {
+                stationaryRotationReceiverPositions[cascade].x,
+                stationaryRotationReceiverPositions[cascade].y,
+                stationaryRotationReceiverPositions[cascade].z - 0.5F
+            };
+
+            Katz::Render::ObjectUniformData stationaryReceiverObject{};
+            stationaryReceiverObject.model =
+                stationaryReceiverTransform.GetMatrix().Data();
+
+            sceneCameraData = fittedReceiverCameraData;
+            sceneObjectData = stationaryReceiverObject;
+
+            REQUIRE_OPERATION(
+                renderProductionScene(),
+                "Stationary receiver should render after directional-light rotation."
+            );
+
+            REQUIRE(
+                checkPixel(
+                    cascadeTestCenterX,
+                    cascadeTestCenterY,
+                    {0U, 0U, 0U, 255U},
+                    20U,
+                    std::string("Stationary caster and receiver, ") +
+                        rotationCase.label + ", cascade " +
+                        std::to_string(cascade)
+                ),
+                "Rotating the directional light should preserve the real caster shadow on the stationary receiver."
+            );
+        }
+
+        std::cout
+            << "[PASS] Directional light "
+            << rotationCase.label
+            << " preserves real stationary caster/receiver shadows in all three cascades.\n";
+    }
+
+    // Restore the baseline directional-light settings, fitted matrices,
+    // and depth maps for the subsequent camera-stability regressions.
+    sceneLightingData.lighting.lightDirection = {
+        fittedCascadeLightDirection.x,
+        fittedCascadeLightDirection.y,
+        fittedCascadeLightDirection.z,
+        0.0F
+    };
+
+    for (std::size_t cascade = 0U;
+         cascade < Katz::Render::DirectionalShadowCascadeCount;
+         ++cascade)
+    {
+        sceneShadowData.directionalLightViewProjection[cascade] =
+            fittedDirectionalCameras[cascade]
+                ->GetViewProjectionMatrix().Data();
+    }
+
+    REQUIRE_OPERATION(
+        device.WriteBuffer(
+            uniformBuffer.handle,
+            0U,
+            std::as_bytes(std::span{&sceneLightingData, 1U}),
+            error
+        ) &&
+        device.WriteBuffer(
+            sceneShadowBuffer.handle,
+            0U,
+            std::as_bytes(std::span{&sceneShadowData, 1U}),
+            error
+        ),
+        "Baseline directional-light settings and cascade matrices should restore."
+    );
+
+    for (std::size_t cascade = 0U;
+         cascade < Katz::Render::DirectionalShadowCascadeCount;
+         ++cascade)
+    {
+        REQUIRE_OPERATION(
+            renderStationaryDirectionalCaster(
+                cascade,
+                *fittedDirectionalCameras[cascade]
+            ),
+            "Baseline directional cascade caster map should restore."
+        );
+    }
+
+    sceneCameraData = fittedReceiverCameraData;
+
+    std::cout
+        << "[PASS] Directional-light rotation regression completed for all cascades and restored the baseline shadow maps.\n";
+
     // Verify real shadow stability while the view camera moves by less than
     // one shadow-map texel. The world-space caster and receiver stay fixed.
     for (std::size_t cascade = 0U;
