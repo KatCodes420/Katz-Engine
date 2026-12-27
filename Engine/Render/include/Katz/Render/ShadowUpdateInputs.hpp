@@ -29,12 +29,30 @@ namespace Katz::Render
         return false;
     }
 
+    template <std::size_t CasterCount>
+    [[nodiscard]] inline bool ShadowCasterMatricesDiffer(
+        const std::array<ShadowMatrixData, CasterCount>& current,
+        const std::array<ShadowMatrixData, CasterCount>& previous
+    ) noexcept
+    {
+        for (std::size_t index = 0U; index < CasterCount; ++index)
+        {
+            if (ShadowMatricesDiffer(current[index], previous[index]))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    template <std::size_t CasterCount>
     [[nodiscard]] inline bool ShadowUpdateInputsChanged(
         bool hasRendered,
         const ShadowMatrixData& currentShadowMatrix,
         const ShadowMatrixData& previousShadowMatrix,
-        const ShadowMatrixData& currentCasterMatrix,
-        const ShadowMatrixData& previousCasterMatrix
+        const std::array<ShadowMatrixData, CasterCount>& currentCasterMatrices,
+        const std::array<ShadowMatrixData, CasterCount>& previousCasterMatrices
     ) noexcept
     {
         return
@@ -43,9 +61,27 @@ namespace Katz::Render
                 currentShadowMatrix,
                 previousShadowMatrix
             ) ||
-            ShadowMatricesDiffer(
-                currentCasterMatrix,
-                previousCasterMatrix
+            ShadowCasterMatricesDiffer(
+                currentCasterMatrices,
+                previousCasterMatrices
             );
+    }
+
+    // Retain the single-caster overload for simple callers and compatibility.
+    [[nodiscard]] inline bool ShadowUpdateInputsChanged(
+        bool hasRendered,
+        const ShadowMatrixData& currentShadowMatrix,
+        const ShadowMatrixData& previousShadowMatrix,
+        const ShadowMatrixData& currentCasterMatrix,
+        const ShadowMatrixData& previousCasterMatrix
+    ) noexcept
+    {
+        return ShadowUpdateInputsChanged(
+            hasRendered,
+            currentShadowMatrix,
+            previousShadowMatrix,
+            std::array<ShadowMatrixData, 1U>{currentCasterMatrix},
+            std::array<ShadowMatrixData, 1U>{previousCasterMatrix}
+        );
     }
 }

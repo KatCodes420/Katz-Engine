@@ -3161,6 +3161,7 @@ int main(int argc, char* argv[])
     std::uint64_t presentedFrames = 0U;
 
     using ShadowMatrixData = Render::ShadowMatrixData;
+    using ShadowCasterMatrixSet = std::array<ShadowMatrixData, 2U>;
 
     std::array<Render::ShadowUpdateScheduler, shadowMapCount>
         shadowSchedulers{};
@@ -3169,7 +3170,7 @@ int main(int argc, char* argv[])
     lastShadowUpdateSeconds.fill(-1.0);
     std::array<ShadowMatrixData, shadowMapCount>
         lastRenderedShadowMatrices{};
-    std::array<ShadowMatrixData, shadowMapCount>
+    std::array<ShadowCasterMatrixSet, shadowMapCount>
         lastRenderedCasterMatrices{};
 
     std::uint64_t shadowPassesRendered = 0U;
@@ -3500,25 +3501,52 @@ int main(int argc, char* argv[])
             break;
         }
 
+        for (std::size_t cascade = 0U;
+             cascade < directionalCascadeExtraCount;
+             ++cascade)
+        {
+            if (!directionalCascadeCubeRenderables[cascade]->SetTransform(
+                rotatingCubeTransform,
+                error
+            ))
+            {
+                Core::LogError(
+                    "Directional cascade cube transform update failed for cascade " +
+                    std::to_string(cascade + 1U) + ": " + error
+                );
+                exitCode = EXIT_FAILURE;
+                break;
+            }
+        }
+
+        if (exitCode != EXIT_SUCCESS)
+        {
+            break;
+        }
+
         // Compare current shadow inputs with the last successfully rendered
         // state. A small tolerance avoids dirtying maps for floating-point
         // noise when a camera is stationary.
-        const ShadowMatrixData currentCasterMatrix =
-            rotatingCubeTransform.GetMatrix().Data();
-
         const auto markShadowDirty = [&](
             std::size_t index,
-            const Math::Camera& shadowPassCamera
+            const Math::Camera& shadowPassCamera,
+            const Render::Renderable& shadowCubeCaster,
+            const Render::Renderable& shadowEnvironmentCaster
         )
         {
             const ShadowMatrixData currentShadowMatrix =
                 shadowPassCamera.GetViewProjectionMatrix().Data();
 
+            const ShadowCasterMatrixSet currentCasterMatrices{
+                shadowCubeCaster.GetDesc().transform.GetMatrix().Data(),
+                shadowEnvironmentCaster.GetDesc().transform.GetMatrix().Data()
+            };
+
             if (Render::ShadowUpdateInputsChanged(
                 hasRenderedShadow[index],
                 currentShadowMatrix,
                 lastRenderedShadowMatrices[index],
-                currentCasterMatrix,
+                currentCasterMatrices,
                 lastRenderedCasterMatrices[index]
             ))
             {
@@ -3528,12 +3556,19 @@ int main(int argc, char* argv[])
 
         for (std::size_t face = 0U; face < pointShadowFaceCount; ++face)
         {
-            markShadowDirty(face, *pointShadowCameras[face]);
+            markShadowDirty(
+                face,
+                *pointShadowCameras[face],
+                *pointShadowCubeRenderables[face],
+                *pointShadowEnvironmentRenderables[face]
+            );
         }
 
         markShadowDirty(
             pointShadowFaceCount,
-            *shadowCamera
+            *shadowCamera,
+            *shadowCube,
+            *shadowEnvironment
         );
 
         for (std::size_t cascade = 0U;
@@ -3542,13 +3577,17 @@ int main(int argc, char* argv[])
         {
             markShadowDirty(
                 pointShadowFaceCount + cascade + 1U,
-                *directionalCascadeCameras[cascade]
+                *directionalCascadeCameras[cascade],
+                *directionalCascadeCubeRenderables[cascade],
+                *directionalCascadeEnvironmentRenderables[cascade]
             );
         }
 
         markShadowDirty(
             pointShadowFaceCount + directionalCascadeCount,
-            *spotShadowCamera
+            *spotShadowCamera,
+            *spotShadowCube,
+            *spotShadowEnvironment
         );
 
         std::array<
@@ -3560,7 +3599,7 @@ int main(int argc, char* argv[])
             pendingShadowIndices{};
         std::array<ShadowMatrixData, shadowMapCount>
             pendingShadowMatrices{};
-        std::array<ShadowMatrixData, shadowMapCount>
+        std::array<ShadowCasterMatrixSet, shadowMapCount>
             pendingCasterMatrices{};
 
         std::size_t renderPassCount = 0U;
@@ -3572,7 +3611,9 @@ int main(int argc, char* argv[])
             const Render::Scene& shadowPassScene,
             const Math::Camera& shadowPassCamera,
             const Render::FrameRenderDesc& shadowPassDesc,
-            Render::BufferHandle shadowPassCameraBuffer
+            Render::BufferHandle shadowPassCameraBuffer,
+            const Render::Renderable& shadowCubeCaster,
+            const Render::Renderable& shadowEnvironmentCaster
         )
         {
             if (!shadowSchedulers[schedulerIndex].ShouldUpdate(
@@ -3594,8 +3635,10 @@ int main(int argc, char* argv[])
             pendingShadowIndices[pendingShadowCount] = schedulerIndex;
             pendingShadowMatrices[pendingShadowCount] =
                 shadowPassCamera.GetViewProjectionMatrix().Data();
-            pendingCasterMatrices[pendingShadowCount] =
-                currentCasterMatrix;
+            pendingCasterMatrices[pendingShadowCount] = {
+                shadowCubeCaster.GetDesc().transform.GetMatrix().Data(),
+                shadowEnvironmentCaster.GetDesc().transform.GetMatrix().Data()
+            };
             ++pendingShadowCount;
         };
 
@@ -3606,7 +3649,9 @@ int main(int argc, char* argv[])
                 *pointShadowScenes[face],
                 *pointShadowCameras[face],
                 pointShadowFrameDescs[face],
-                pointShadowCameraBuffers[face]
+                pointShadowCameraBuffers[face],
+                *pointShadowCubeRenderables[face],
+                *pointShadowEnvironmentRenderables[face]
             );
         }
 
@@ -3616,7 +3661,9 @@ int main(int argc, char* argv[])
             shadowScene,
             *shadowCamera,
             shadowFrameDesc,
-            shadowCameraBuffer.handle
+            shadowCameraBuffer.handle,
+            *shadowCube,
+            *shadowEnvironment
         );
 
         for (std::size_t cascade = 0U;
@@ -3628,7 +3675,9 @@ int main(int argc, char* argv[])
                 *directionalCascadeScenes[cascade],
                 *directionalCascadeCameras[cascade],
                 directionalCascadeFrameDescs[cascade],
-                directionalCascadeCameraBuffers[cascade]
+                directionalCascadeCameraBuffers[cascade],
+                *directionalCascadeCubeRenderables[cascade],
+                *directionalCascadeEnvironmentRenderables[cascade]
             );
         }
 
@@ -3637,7 +3686,9 @@ int main(int argc, char* argv[])
             spotShadowScene,
             *spotShadowCamera,
             spotShadowFrameDesc,
-            spotShadowCameraBuffer.handle
+            spotShadowCameraBuffer.handle,
+            *spotShadowCube,
+            *spotShadowEnvironment
         );
 
         // Always render and present the visible scene.

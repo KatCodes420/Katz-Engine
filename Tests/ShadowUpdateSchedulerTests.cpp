@@ -373,6 +373,7 @@ int main()
     // Test the same matrix-change detection used by the runtime.
     using Katz::Render::ShadowMatrixData;
     using Katz::Render::ShadowMatricesDiffer;
+    using Katz::Render::ShadowCasterMatricesDiffer;
     using Katz::Render::ShadowUpdateInputsChanged;
 
     ShadowMatrixData baselineMatrix{};
@@ -498,18 +499,55 @@ int main()
         return EXIT_FAILURE;
     }
 
-    // A changed camera matrix should dirty only its own map.
+    // Runtime shadow scenes contain a cube and an environment caster.
+    using ShadowCasterMatrixSet = std::array<ShadowMatrixData, 2U>;
+
+    const ShadowCasterMatrixSet baselineCasterSet{
+        baselineMatrix,
+        baselineMatrix
+    };
+
+    ShadowCasterMatrixSet changedCubeCasterSet = baselineCasterSet;
+    changedCubeCasterSet[0] = changedMatrix;
+
+    ShadowCasterMatrixSet changedEnvironmentCasterSet = baselineCasterSet;
+    changedEnvironmentCasterSet[1] = changedMatrix;
+
+    if (!Check(
+        ShadowCasterMatricesDiffer(
+            changedCubeCasterSet,
+            baselineCasterSet
+        ) &&
+        ShadowCasterMatricesDiffer(
+            changedEnvironmentCasterSet,
+            baselineCasterSet
+        ) &&
+        !ShadowCasterMatricesDiffer(
+            baselineCasterSet,
+            baselineCasterSet
+        ),
+        "The multi-caster detector should independently detect either caster changing."
+    ))
+    {
+        return EXIT_FAILURE;
+    }
+
+    // Each map keeps its own camera and caster snapshots.
     std::array<ShadowMatrixData, runtimeShadowMapCount>
         previousShadowMatrices{};
     std::array<ShadowMatrixData, runtimeShadowMapCount>
         currentShadowMatrices{};
-    std::array<ShadowMatrixData, runtimeShadowMapCount>
-        previousCasterMatrices{};
+    std::array<ShadowCasterMatrixSet, runtimeShadowMapCount>
+        previousCasterSets{};
+    std::array<ShadowCasterMatrixSet, runtimeShadowMapCount>
+        currentCasterSets{};
 
     previousShadowMatrices.fill(baselineMatrix);
     currentShadowMatrices.fill(baselineMatrix);
-    previousCasterMatrices.fill(baselineMatrix);
+    previousCasterSets.fill(baselineCasterSet);
+    currentCasterSets.fill(baselineCasterSet);
 
+    // A camera change should dirty only its own map.
     currentShadowMatrices[directionalCascade1Slot] = changedMatrix;
 
     bool onlyOneCameraMapDirty = true;
@@ -522,8 +560,8 @@ int main()
             true,
             currentShadowMatrices[index],
             previousShadowMatrices[index],
-            baselineMatrix,
-            previousCasterMatrices[index]
+            currentCasterSets[index],
+            previousCasterSets[index]
         );
 
         onlyOneCameraMapDirty =
@@ -539,42 +577,81 @@ int main()
         return EXIT_FAILURE;
     }
 
-    // The runtime's animated caster is shared by all ten shadow scenes.
-    // Moving it should therefore dirty all maps whose last caster matrix
-    // still represents the previous transform.
-    bool sharedCasterDirtiesEveryMap = true;
+    // Moving the environment caster in one map must not dirty unrelated maps.
+    currentShadowMatrices.fill(baselineMatrix);
+    currentCasterSets[pointPositiveYSlot][1] = changedMatrix;
+
+    bool onlyOneEnvironmentCasterMapDirty = true;
 
     for (std::size_t index = 0U;
          index < runtimeShadowMapCount;
          ++index)
     {
-        sharedCasterDirtiesEveryMap =
-            sharedCasterDirtiesEveryMap &&
+        const bool mapChanged = ShadowUpdateInputsChanged(
+            true,
+            currentShadowMatrices[index],
+            previousShadowMatrices[index],
+            currentCasterSets[index],
+            previousCasterSets[index]
+        );
+
+        onlyOneEnvironmentCasterMapDirty =
+            onlyOneEnvironmentCasterMapDirty &&
+            (mapChanged == (index == pointPositiveYSlot));
+    }
+
+    if (!Check(
+        onlyOneEnvironmentCasterMapDirty,
+        "Changing one map's environment caster should dirty only that map."
+    ))
+    {
+        return EXIT_FAILURE;
+    }
+
+    // The animated cube is shared by all ten shadow scenes, so its movement
+    // should invalidate every map that contains it.
+    currentCasterSets.fill(baselineCasterSet);
+
+    for (std::size_t index = 0U;
+         index < runtimeShadowMapCount;
+         ++index)
+    {
+        currentCasterSets[index][0] = changedMatrix;
+    }
+
+    bool sharedCubeDirtiesEveryMap = true;
+
+    for (std::size_t index = 0U;
+         index < runtimeShadowMapCount;
+         ++index)
+    {
+        sharedCubeDirtiesEveryMap =
+            sharedCubeDirtiesEveryMap &&
             ShadowUpdateInputsChanged(
                 true,
                 baselineMatrix,
                 previousShadowMatrices[index],
-                changedMatrix,
-                previousCasterMatrices[index]
+                currentCasterSets[index],
+                previousCasterSets[index]
             );
     }
 
     if (!Check(
-        sharedCasterDirtiesEveryMap,
-        "A shared moving caster should dirty all ten shadow maps."
+        sharedCubeDirtiesEveryMap,
+        "A shared moving cube should dirty all ten maps containing it."
     ))
     {
         return EXIT_FAILURE;
     }
 
     std::cout
-        << "[PASS] Runtime shadow-input detection handles initial, camera, caster, and unchanged states.\\n";
+        << "[PASS] Runtime shadow-input detection handles initial, camera, caster, and unchanged states.\n";
 
     std::cout
-        << "[PASS] Shadow matrix tolerance rejects small noise and detects non-finite values.\\n";
+        << "[PASS] Shadow matrix tolerance rejects small noise and detects non-finite values.\n";
 
     std::cout
-        << "[PASS] Camera changes dirty only their map; shared caster changes dirty all ten maps.\\n";
+        << "[PASS] Cube and environment caster matrices are tracked independently per map.\n";
 
     const ShadowUpdateScheduler zeroInterval{0.0};
 
